@@ -1,0 +1,42 @@
+# IntelliJ IDEA and other local editor files
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+out/
+*.swp
+*~
+
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# JVM and runtime output (Maven target/ is covered by backend/.gitignore)
+*.class
+*.hprof
+hs_err_pid*.log
+replay_pid*.log
+logs/
+*.log
+*.log.*
+*.pid
+
+# Local environment and Spring overrides
+.env
+.env.*
+!.env.example
+!.env.*.example
+!.env.sample
+!.env.template
+application-local.properties
+application-local.yml
+application-local.yaml
+
+# Frontend dependencies and generated output
+node_modules/
+/frontend/dist/
+/frontend/coverage/
+/frontend/.vite/
+*.tsbuildinfo
