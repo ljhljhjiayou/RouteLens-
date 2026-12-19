@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 310" fill="none">
+  <defs>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="1" fill="#87ffeb" opacity=".28"/>
+    </pattern>
+    <linearGradient id="glass" x2=".8" y2="1">
+      <stop stop-color="#acfff2" stop-opacity=".42"/>
+      <stop offset="1" stop-color="#1adac0" stop-opacity=".05"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#6fffd9" stop-opacity=".6"/>
+      <stop offset="1" stop-color="#15cfc4" stop-opacity="0"/>
+    </radialGradient>
+    <path id="tile" d="M210 75q10-6 20 0l94 54q10 6 0 12l-94 54q-10 6-20 0l-94-54q-10-6 0-12Z"/>
+    <g id="node" stroke="#72ffe1">
+      <circle r="12" fill="#11434b"/>
+      <circle r="5" fill="#94ffdd"/>
+    </g>
+  </defs>
+  <path fill="url(#dots)" d="M0 0h440v310H0z"/>
+  <circle cx="220" cy="155" r="155" fill="url(#light)"/>
+  <g stroke="#77ffe3" stroke-width="1.5">
+    <use href="#tile" y="52" fill="url(#glass)" opacity=".45"/>
+    <use href="#tile" y="26" fill="url(#glass)" opacity=".75"/>
+    <path d="M28 205l76-44 52 30m125-50 57-33 70 40M220 74l-66-38-88 51m154 148 62 36 95-55" stroke-dasharray="5 5"/>
+    <use href="#tile" fill="#113745"/>
+    <use href="#tile" fill="url(#glass)"/>
+    <path d="M30 115l70-40 120 70L340 75l61 35M220 145v52" stroke-width="3"/>
+  </g>
+  <ellipse cx="220" cy="145" rx="42" ry="24" stroke="#afffee"/>
+  <ellipse cx="220" cy="145" rx="30" ry="17" fill="#79f9d7"/>
+  <use href="#node" x="30" y="115"/>
+  <use href="#node" x="401" y="110"/>
+  <use href="#node" x="28" y="205"/>
+  <use href="#node" x="377" y="216"/>
+</svg>

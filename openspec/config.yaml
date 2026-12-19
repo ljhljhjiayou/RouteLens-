@@ -1,5 +1,27 @@
 schema: spec-driven
 
+rules:
+  tasks:
+    - 为实现变更编写或更新任务时，对照 openspec/changes/define-routelens-product/tasks.md，在文件开头用普通文本注明对应的总规划任务编号及范围。无对应项时注明无，不复用子任务编号推断映射。
+
+lifecycle:
+  actions:
+    sync-product-progress:
+      title: 同步 RouteLens 总规划进度
+      instructions: |
+        每次成功归档后，读取刚归档的变更及 openspec/changes/define-routelens-product/tasks.md。
+        若归档对象是总规划本身或总规划已不存在，跳过并说明。
+        优先按归档文档明确标注的总规划编号匹配，逐条核对任务描述和验收条件。
+        缺少编号时，仅在交付范围与总规划条目能明确对应时匹配，不能直接使用子任务序号。
+        结合本次和相关历史归档的实现与验收记录，只将已满足全部条件的对应条目从 [ ] 改为 [x]。
+        已勾选项保持不变。部分完成、证据不足、映射不明的条目保持原状并说明原因。
+        不改动其他条目、归档文件或任务描述。运行 openspec list --json 核对总进度，
+        在归档结果中报告本次勾选的任务编号、跳过原因及总规划完成数。
+  triggers:
+    - on: change.archive.completed
+      action: sync-product-progress
+      mode: auto
+
 # Project context (optional)
 # Add only constraints that should guide OpenSpec artifacts and workflows.
 # Include constraints an agent cannot infer by reading the code.
