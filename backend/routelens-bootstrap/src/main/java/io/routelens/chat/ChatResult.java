@@ -1,6 +1,9 @@
 package io.routelens.chat;
 
-public record ChatResult(State state, Reason reason, Integer status, Answer answer) {
+public record ChatResult(State state, Reason reason, Integer status, Answer answer, Measurement measurement) {
+    public ChatResult(State state, Reason reason, Integer status, Answer answer) {
+        this(state,reason,status,answer,Measurement.missing("NOT_APPLICABLE"));
+    }
     public enum State { UNSENT, RECEIVED, UNKNOWN }
     public enum Reason {
         OK, INVALID, NEED_AUTH, CAPACITY, CANCELLED, EXPIRED, TARGET, TLS, CONNECTION,

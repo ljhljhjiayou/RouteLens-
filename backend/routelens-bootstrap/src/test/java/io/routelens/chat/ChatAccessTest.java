@@ -36,7 +36,10 @@ class ChatAccessTest {
     final CountDownLatch received = new CountDownLatch(1);
     volatile int status = 200;
     volatile String body = SUCCESS, location, echo;
-    volatile boolean hang, disconnect;
+    volatile boolean hang, disconnect, stream, delayed;
+    static final String FIRST_TEXT = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"abc\"}}]}\n\n";
+    static final String LAST_TEXT = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"12345\"},\"finish_reason\":\"stop\"}]}\n\n";
+    static final String END = "data: [DONE]\n\n";
     HttpsServer first, other;
     Scope scope;
     ChatAccess client;
@@ -91,10 +94,21 @@ class ChatAccessTest {
                 }
                 if (disconnect) return;
                 var headers = x.getResponseHeaders();
-                headers.set("Content-Type","application/json");
+                headers.set("Content-Type",stream ? "text/event-stream; charset=UTF-8" : "application/json");
                 if (location != null) headers.set("Location",location);
                 if (echo != null) headers.set("X-Echo",echo);
-                x.sendResponseHeaders(status,0);
+                if (delayed) {
+                    try {
+                        Thread.sleep(100);
+                        x.sendResponseHeaders(status,0);
+                        x.getResponseBody().write(": keepalive\n\n".getBytes(UTF_8));
+                        x.getResponseBody().flush();
+                        Thread.sleep(700);
+                        x.getResponseBody().write(FIRST_TEXT.getBytes(UTF_8));
+                        x.getResponseBody().flush();
+                        Thread.sleep(500);
+                    } catch (InterruptedException interrupted) { return; }
+                } else x.sendResponseHeaders(status,0);
                 x.getResponseBody().write(body.getBytes(UTF_8));
             }
         });
@@ -143,6 +157,78 @@ class ChatAccessTest {
         assertTrue(valid.get());
         assertEquals(1,hits.get());
         assertEquals(1,resolutions.get());
+    }
+
+    ChatResult streamed() {
+        return client.execute(client.register(scope,secret.toCharArray()),
+                new ChatRequest(scope,"original","private-prompt",true));
+    }
+
+    @Test void streamSuccess() {
+        stream=true;
+        body=FIRST_TEXT+LAST_TEXT+END;
+        var r=streamed();
+        assertEquals(OK,r.reason());
+        assertEquals("abc12345",r.answer().text());
+        assertNotNull(r.measurement().firstByteNs());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"refused","wrong","empty","broken","incomplete","limit","error","leak","timeout","cancel"})
+    void streamFailure(String mode, CapturedOutput output) throws Exception {
+        stream=true;
+        var reason=PROTOCOL;
+        var state=RECEIVED;
+        switch(mode) {
+            case "refused" -> { status=400; reason=HTTP; }
+            case "wrong" -> stream=false;
+            case "empty" -> body=END;
+            case "broken" -> body="data: bad\n\n";
+            case "error" -> { body="data: {\"error\":\"bad\"}\n\n"; reason=SERVER; }
+            case "incomplete" -> { body=FIRST_TEXT+LAST_TEXT; state=UNKNOWN; }
+            case "limit" -> { body="x".repeat(1048577); state=UNKNOWN; reason=TOO_LARGE; }
+            case "leak" -> {
+                body=FIRST_TEXT.replace("abc",secret.substring(0,7))+LAST_TEXT.replace("12345",secret.substring(7))+END;
+                reason=UNSAFE;
+            }
+            case "timeout","cancel" -> {
+                hang=true;
+                state=UNKNOWN;
+                reason=TIMEOUT;
+                if (mode.equals("cancel")) {
+                    var id=client.register(scope,secret.toCharArray());
+                    var future=handlers.submit(() -> client.execute(id,new ChatRequest(scope,"original","private-prompt",true)));
+                    assertTrue(received.await(3,TimeUnit.SECONDS));
+                    client.cancel(id,scope);
+                    var r=future.get(2,TimeUnit.SECONDS);
+                    assertEquals(UNKNOWN,r.state());
+                    assertEquals(CANCELLED,r.reason());
+                    return;
+                }
+            }
+        }
+        var r=streamed();
+        assertEquals(reason,r.reason());
+        assertEquals(state,r.state());
+        assertNull(r.answer());
+        assertNull(r.measurement().charactersPerSecond());
+        assertFalse(output.getAll().contains(secret));
+        assertEquals(1,hits.get());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="RL_TASK_IT",matches="true")
+    @Timeout(90)
+    void streamFlow(boolean interrupted, CapturedOutput output) throws Exception {
+        stream=true;
+        delayed=true;
+        body=LAST_TEXT.replace("12345","12345-SENTINEL")+(interrupted ? "" : END);
+        var markers=io.routelens.task.StreamingFlow.verify(client,scope.root(),secret,interrupted);
+        assertEquals(1,hits.get());
+        for (String marker:markers) assertFalse(output.getAll().contains(marker));
+        assertFalse(output.getAll().contains("Exception in thread"));
+        assertFalse(output.getAll().contains("Servlet.service()"));
     }
 
     @Test void mismatch() throws Exception {

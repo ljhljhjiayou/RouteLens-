@@ -58,6 +58,14 @@ java -jar backend/routelens-bootstrap/target/routelens-bootstrap-0.1.0-SNAPSHOT.
 
 地址策略按 2026-12-23 查阅的 IANA [IPv4](https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml) 和 [IPv6](https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry.xhtml) 特殊用途表保守排除整个特殊前缀。部署前复核表和网络出口隔离。完整构建在测试目录使用 JDK keytool 生成临时证书，模拟解析仅连接回环，生产无放行配置。
 
+## V0.2 流式测量
+
+TaskPlan 最后一位 stream 默认 false。显式 true 时仅请求一次，要求 stream_options.include_usage，拒绝后不回退。计时从写请求前开始，排除排队、建连与握手。firstByteNs 为首次读取到解密响应数据的相对纳秒数，firstTextNs 为首个完整有效正文事件的相对时间。按 Unicode 码点排除空白、控制、格式字符。
+
+示例中首字节 100 ms、首批正文 800 ms 共 3 字、末批 1300 ms 新增 5 字、1600 ms 结束。字符速度为 5 ÷ 0.5 = 10 字符/秒。若上游自报 13 个完成 Token 且明确零思考、无其他非文本或计数冲突，端到端估算为 13 ÷ 1.3 = 10 Token/秒，包含首段等待。单批、零间隔或失败时两项均空。用量证据不足只留空 Token 速度。非流式标记不适用。
+
+流式成功需要索引 0 的有效正文、结束原因和完整 [DONE]。明确的 HTTP 拒绝、错误事件、完整坏事件或错误媒体类型按 RECEIVED 失败。缺少 [DONE] 即断开、超时、取消或超过 1 MiB 且无确定结果时按 UNKNOWN 保留占用。总时限 30 秒，心跳不续期。密钥跨事件回显时拦截结果，禁用原始报文日志。
+
 ## V0.2 任务模式
 
 默认关闭，健康入口和单一 JAR 保持独立。仅单实例运行，停止旧实例后再启动。按中间件说明先初始化业务库及队列。显式设置 RL_TASKS_ENABLED=true、RL_TASK_DB_PORT、RL_TASK_MQ_PORT 和 RL_TASK_DB_PASSWORD（仅 app 的 APP_PASSWORD），地址固定本机回环。不要整体导入 .env。缺项、库版本或路由不可用时先修复再启用。
@@ -69,6 +77,18 @@ java -jar backend/routelens-bootstrap/target/routelens-bootstrap-0.1.0-SNAPSHOT.
 提交事务写入任务和 PENDING 事件，提交后唤醒投递器。PUBLISHING 租约 15 秒，异常退避 1–30 秒。SENT 表示 MQ 已返回，60 秒仍未消费可再投原任务。CLOSED 表示已领取或失效。积压时先查 MQ 路由、数据库和授权剩余时间。检查死信时核对任务状态，禁止人工重放未决调用。
 
 消费先领取 CLAIMED，再将 SENDING 意图提交后调用上游。收到响应记 USED，确定未发送记 RELEASED，结果不明记 HELD。进程重启后 QUEUED 和 CLAIMED 失去授权转 NEED_AUTH，SENDING 转 UNKNOWN。按任务 ID 对照时间、状态和上游账单人工核实，未知不能推定零消费。当前不支持原地续权或自动解冻。停机先停内部提交、停止投递和拉取，限时等待在途结算。回退关闭任务模式再恢复兼容包，保留表和队列，不与旧实例重叠运行。
+
+### 本机流式任务进度
+
+先迁移 V002。仅单实例任务模式同时设置 RL_TASKS_ENABLED=true、RL_PROGRESS_ENABLED=true 和 SERVER_ADDRESS=127.0.0.1 时启用进度订阅。默认不发布业务路由。请直接连接回环地址和显式端口，不通过代理、转发或跨域页面。关闭进度开关不影响流式任务和证据保存。
+
+可信进程内以 ProgressEndpoint.issue(owner, task) 获取本人流式任务凭证。仅在内存中使用，5 分钟到期，revoke 或重启立即失效。不要把凭证写入 URL、命令行或日志。直接 GET /api/tasks/{taskId}/events，使用 Authorization Bearer 请求头。每次响应只包含当前任务的已提交阶段或白名单终态。accepted、sending、first_byte、first_text 和 terminal 按发生情况分配递增 id。客户端记住最后处理完成的序号，重连时放入 Last-Event-ID。已读完返回 204，游标错误 400，无效凭证 404，单任务超过 2 个或全局超过 16 个连接返回 429。10 秒空闲心跳没有序号，写入超过 3 秒结束订阅，断开不取消执行。
+
+按下节准备独立环境后，可单独运行以下验收，测试会自动在随机回环端口启动真实 HTTP 服务、内部签发凭证、先订阅再投递模拟线路，读取首字节事件后断开，从序号 3 续传。核对成功和断流两个用例都执行，并查看控制台 Stream 计时摘要。
+
+```powershell
+mvn -f backend/pom.xml test "-Dtest=ChatAccessTest#streamFlow" "-Dsurefire.failIfNoSpecifiedTests=false"
+```
 
 ### 显式集成验收
 

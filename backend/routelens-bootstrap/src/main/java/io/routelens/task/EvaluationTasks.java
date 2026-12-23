@@ -19,7 +19,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 public final class EvaluationTasks {
     public record View(UUID task, String state, int limit, int occupied, int used, String reason,
-                       Integer httpStatus, Long totalTokens, Instant created, Instant updated) {}
+                       Integer httpStatus, Long totalTokens, Instant created, Instant updated,
+                       io.routelens.chat.Measurement measurement) {}
     private record Existing(UUID task, String digest) {}
     record Context(ChatRequest request, UUID grant, long expires) {
         @Override public String toString() { return "Context[private]"; }
@@ -28,6 +29,7 @@ public final class EvaluationTasks {
     final JdbcTemplate db;
     final TransactionTemplate tx;
     final ChatAccess chat;
+    final TaskProgress progress;
     private final LongSupplier clock;
     private final Map<String,Context> contexts = new ConcurrentHashMap<>();
     private volatile Runnable wake = () -> {};
@@ -39,6 +41,7 @@ public final class EvaluationTasks {
         tx = new TransactionTemplate(new JdbcTransactionManager(data));
         tx.setPropagationBehavior(TransactionTemplate.PROPAGATION_REQUIRES_NEW);
         tx.setTimeout(8);
+        progress = new TaskProgress(db,tx);
     }
 
     void onCommit(Runnable wake) { this.wake = wake; }
@@ -86,6 +89,7 @@ public final class EvaluationTasks {
                 VALUES (?,?,?,?,?,?,?,?)
                 """, id, kind(p.owner()), identity(p.owner()), p.key().toString(), digest, p.version(),
                 p.limit(), p.limit() == 0 ? "LIMIT_REACHED" : "QUEUED");
+        if (p.stream()) progress.accepted(id,p.limit()==0);
         if (p.limit() == 0) return;
         var req = p.request(id);
         long expires = clock.getAsLong() + Duration.ofMinutes(5).toNanos();
@@ -121,15 +125,17 @@ public final class EvaluationTasks {
     public Optional<View> query(String owner, UUID id) {
         if (owner == null || !owner.matches("(user|guest):[a-zA-Z0-9_-]{1,128}")) return Optional.empty();
         return db.query("""
-                SELECT state,request_limit,quota,reason,http_status,total_tokens,created_at,updated_at
+                SELECT state,request_limit,quota,reason,http_status,total_tokens,created_at,updated_at,summary
                 FROM evaluation_task LEFT JOIN evaluation_attempt USING(task_id)
+                LEFT JOIN evaluation_measurement USING(task_id)
                 WHERE task_id=? AND owner_kind=? AND owner_id=?
                 """, (rs,row) -> {
             String quota = rs.getString("quota");
             return new View(id,rs.getString("state"),rs.getInt("request_limit"),
                     "HELD".equals(quota) || "RESERVED".equals(quota) ? 1 : 0, "USED".equals(quota) ? 1 : 0,
                     rs.getString("reason"),rs.getObject("http_status",Integer.class),rs.getObject("total_tokens",Long.class),
-                    rs.getTimestamp("created_at").toInstant(),rs.getTimestamp("updated_at").toInstant());
+                    rs.getTimestamp("created_at").toInstant(),rs.getTimestamp("updated_at").toInstant(),
+                    TaskProgress.decode(rs.getString("summary")));
         }, id.toString(), kind(owner), identity(owner)).stream().findFirst();
     }
 }

@@ -46,14 +46,24 @@ public final class ChatAccess implements AutoCloseable {
     public void cancel(UUID id, Scope scope) { grants.cancel(id, scope); }
 
     public ChatResult execute(UUID id, ChatRequest request) {
+        return execute(id,request,ignored -> {});
+    }
+
+    public ChatResult execute(UUID id, ChatRequest request, java.util.function.Consumer<Measurement> progress) {
         long started = System.nanoTime();
-        ChatResult result = attempt(id, request);
+        var meter = request != null && request.stream() ? new StreamMeter(System::nanoTime,progress) : null;
+        ChatResult result = attempt(id, request, meter);
+        if (meter != null) {
+            var summary = result.state() == UNSENT ? Measurement.missing(result.reason().name())
+                    : meter.snapshot(result.reason().name());
+            result = new ChatResult(result.state(),result.reason(),result.status(),result.answer(),summary);
+        }
         LOG.debug("chat state={} reason={} status={} elapsedMs={}", result.state(), result.reason(),
                 result.status(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
         return result;
     }
 
-    private ChatResult attempt(UUID id, ChatRequest request) {
+    private ChatResult attempt(UUID id, ChatRequest request, StreamMeter meter) {
         if (request == null) return new ChatResult(UNSENT, INVALID, null, null);
         var lease = grants.claim(id, request.scope());
         if (lease == null) return new ChatResult(UNSENT, NEED_AUTH, null, null);
@@ -63,7 +73,7 @@ public final class ChatAccess implements AutoCloseable {
         ChatResult result;
         try {
             alarm = timer.schedule(() -> lease.stop(TIMEOUT), budget, TimeUnit.NANOSECONDS);
-            result = exchange(request, lease, start, budget);
+            result = exchange(request, lease, start, budget, meter);
         } catch (RejectedExecutionException closed) {
             result = new ChatResult(UNSENT, CANCELLED, null, null);
         } finally {
@@ -78,7 +88,7 @@ public final class ChatAccess implements AutoCloseable {
 
     // A single classic HTTP exchange on an already checked socket. No route planner,
     // authentication challenge handler, cookie store, follow-up or retry chain.
-    private ChatResult exchange(ChatRequest req, Grants.Lease lease, long start, long budget) {
+    private ChatResult exchange(ChatRequest req, Grants.Lease lease, long start, long budget, StreamMeter meter) {
         Integer status = null;
         Reason failure = INVALID;
         try (Socket tcp = new Socket(Proxy.NO_PROXY)) {
@@ -107,7 +117,7 @@ public final class ChatAccess implements AutoCloseable {
             if (!matches(socket, pinned)) return new ChatResult(UNSENT, TARGET, null, null);
             socket.setSoTimeout(10000);
             failure = CONNECTION;
-            var conn = new DefaultBHttpClientConnectionFactory(HTTP, null).createConnection(socket);
+            var conn = new DefaultBHttpClientConnectionFactory(HTTP, null).createConnection(meter == null ? socket : new MeteredSocket(socket,meter));
             var post = new HttpPost(endpoint);
             post.setHeader("Host", endpoint.getRawAuthority());
             post.setHeader("Connection", "close");
@@ -117,6 +127,7 @@ public final class ChatAccess implements AutoCloseable {
             if (System.nanoTime() - start >= budget) throw new TimeoutException();
             post.setHeader("Authorization", lease.authorize());
             try {
+                if (meter != null) meter.start();
                 conn.sendRequestHeader(post);
             } finally {
                 post.removeHeaders("Authorization");
@@ -130,13 +141,15 @@ public final class ChatAccess implements AutoCloseable {
                     return new ChatResult(RECEIVED, UNSAFE, status, null);
             if (status != 200) return ChatResponse.error(status);
             var type = response.getFirstHeader("Content-Type");
-            if (type == null || !"application/json".equalsIgnoreCase(type.getValue().split(";",2)[0].trim())
+            if (type == null || !(req.stream() ? "text/event-stream" : "application/json").equalsIgnoreCase(type.getValue().split(";",2)[0].trim())
                     || response.containsHeader("Content-Encoding")
                     && !"identity".equalsIgnoreCase(response.getFirstHeader("Content-Encoding").getValue()))
                 return new ChatResult(RECEIVED, PROTOCOL, status, null);
             conn.receiveResponseEntity(response);
             var entity = response.getEntity();
             if (entity == null) return new ChatResult(RECEIVED, PROTOCOL, status, null);
+            if (req.stream())
+                return new StreamResponse(meter,lease::contaminated,req.model()).read(entity.getContent(),MAX_BYTES);
             byte[] data = entity.getContent().readNBytes(MAX_BYTES + 1);
             if (data.length > MAX_BYTES) return new ChatResult(UNKNOWN, TOO_LARGE, status, null);
             // Closing the underlying TCP socket also aborts unread bodies without draining them.

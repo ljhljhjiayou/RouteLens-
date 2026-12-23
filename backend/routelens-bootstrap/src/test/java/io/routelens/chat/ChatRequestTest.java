@@ -8,6 +8,15 @@ import static org.junit.jupiter.api.Assertions.*;
 import io.routelens.chat.ChatRequest.Scope;
 
 class ChatRequestTest {
+    @org.junit.jupiter.api.Test void streamOptions() throws Exception {
+        var scope = new ChatRequest.Scope("a","b","https://relay.example");
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        for (boolean mode : new boolean[]{true,false}) {
+            var body = json.readTree(new ChatRequest(scope,"m","x",mode).body());
+            assertEquals(mode,body.get("stream").booleanValue());
+            assertEquals(mode,body.path("stream_options").path("include_usage").asBoolean());
+        }
+    }
     @Test void input() throws Exception {
         Scope s = new Scope("guest:a", "task", "https://relay.example");
         assertThrows(IllegalArgumentException.class, () -> new ChatRequest(null, "m", "q"));

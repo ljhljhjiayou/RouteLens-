@@ -6,7 +6,7 @@ import static io.routelens.chat.ChatResult.Reason.*;
 import static io.routelens.chat.ChatResult.State.RECEIVED;
 
 final class ChatResponse {
-    private static final ObjectMapper JSON = new ObjectMapper()
+    static final ObjectMapper JSON = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
 
@@ -44,7 +44,7 @@ final class ChatResponse {
         return new ChatResult(RECEIVED, PROTOCOL, 200, null);
     }
 
-    private static Long count(JsonNode node) {
+    static Long count(JsonNode node) {
         return node.isIntegralNumber() && node.canConvertToLong() && node.longValue() >= 0 ? node.longValue() : null;
     }
 }

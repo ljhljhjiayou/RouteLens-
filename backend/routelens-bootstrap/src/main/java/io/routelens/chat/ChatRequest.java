@@ -6,7 +6,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-public record ChatRequest(Scope scope, String model, String text) {
+public record ChatRequest(Scope scope, String model, String text, boolean stream) {
+    public ChatRequest(Scope scope, String model, String text) {
+        this(scope,model,text,false);
+    }
     private static final ObjectMapper JSON = new ObjectMapper();
 
     public record Scope(String owner, String task, String root) {
@@ -49,8 +52,10 @@ public record ChatRequest(Scope scope, String model, String text) {
 
     byte[] body() {
         try {
-            byte[] data = JSON.writeValueAsBytes(Map.of("model", model, "stream", false,
+            var payload = new java.util.HashMap<String,Object>(Map.of("model", model, "stream", stream,
                     "messages", List.of(Map.of("role", "user", "content", text))));
+            if (stream) payload.put("stream_options", Map.of("include_usage",true));
+            byte[] data = JSON.writeValueAsBytes(payload);
             require(data.length <= 65536);
             return data;
         } catch (java.io.IOException invalid) {

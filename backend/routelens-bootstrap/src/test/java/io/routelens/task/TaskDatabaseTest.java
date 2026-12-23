@@ -37,6 +37,59 @@ class TaskDatabaseTest {
         return db.queryForObject("SELECT COUNT(*) FROM evaluation_" + table + " WHERE task_id=?",Integer.class,id);
     }
 
+    UUID stream(int limit) {
+        return tasks.submit(new TaskPlan(owner,UUID.randomUUID(),plan.root(),"m","fixture",1,limit,true),
+                "fixture-key".toCharArray());
+    }
+
+    @Test void milestones() throws Exception {
+        var zero = stream(0);
+        assertEquals(2,count("progress",zero.toString()));
+        assertEquals("LIMIT_REACHED",tasks.query(owner,zero).orElseThrow().measurement().characterReason());
+        UUID task = stream(1);
+        String id = task.toString();
+        var worker = new TaskWorker(tasks);
+        String token = UUID.randomUUID().toString();
+        tasks.tx.executeWithoutResult(s -> {
+            assertTrue(worker.claim(id,token));
+            worker.intent(id,token);
+        });
+        var partial = new Measurement(1,100L,800L,800L,null,3,3,1,null,"PENDING",
+                null,null,false,false,null,"PENDING",null);
+        var listener = tasks.progress.listener(id);
+        tasks.tx.executeWithoutResult(s -> {
+            db.queryForList("SELECT task_id FROM evaluation_task WHERE task_id=? FOR UPDATE",id);
+            assertTimeoutPreemptively(java.time.Duration.ofSeconds(1), () -> {
+                listener.accept(partial);
+                listener.accept(partial);
+            });
+            assertEquals(2,count("progress",id));
+        });
+        for (int i=0;i<100 && count("progress",id)<4;i++) Thread.sleep(20);
+        assertEquals(4,count("progress",id));
+        tasks.tx.executeWithoutResult(s -> {
+            tasks.progress.save(id,partial,true);
+            s.setRollbackOnly();
+        });
+        assertEquals(4,count("progress",id));
+        tasks.clear();
+        assertTrue(worker.consume(id));
+        assertTrue(worker.consume(id));
+        tasks.tx.executeWithoutResult(s -> tasks.progress.save(id,partial,false));
+        var view=tasks.query(owner,task).orElseThrow();
+        assertEquals("UNKNOWN",view.state());
+        assertEquals(1,view.occupied());
+        assertEquals(800L,view.measurement().firstTextNs());
+        assertEquals("UNRESOLVED",view.measurement().characterReason());
+        assertEquals(List.of("accepted","sending","first_byte","first_text","terminal"),
+                tasks.progress.events(id).stream().map(TaskProgress.Event::kind).toList());
+        var lost=stream(1);
+        tasks.clear();
+        assertTrue(worker.consume(lost.toString()));
+        assertEquals(2,count("progress",lost.toString()));
+        assertEquals("NEED_AUTH",tasks.query(owner,lost).orElseThrow().measurement().characterReason());
+    }
+
     @Test void scopeAndConflict() {
         UUID id = UUID.fromString(submit());
         var same = new TaskPlan(owner,plan.key(),"https://RELAY.example:443/v1/","m","fixture");

@@ -8,6 +8,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 public final class TaskFlowTest {
+    @org.junit.jupiter.api.Test void legacyDigest() {
+        var plan = new TaskPlan("guest:a",UUID.randomUUID(),"https://relay.example","m","x");
+        assertEquals("d731bc27460fc0bcd32707ce28c2605e4df3cf524c716b23e444f31b7777595b",plan.digest());
+        assertNotEquals(plan.digest(),new TaskPlan(plan.owner(),plan.key(),plan.root(),"m","x",1,1,true).digest());
+    }
+
     public static void verifyFlow(ChatAccess client, String root, String marker) throws Exception {
         try (var pool = new TaskConfiguration().taskDatabase(new StandardEnvironment());
              var queue = new TaskQueue(Integer.parseInt(System.getenv("RL_TASK_MQ_PORT")));
@@ -25,6 +31,8 @@ public final class TaskFlowTest {
             }));
             var task = ids.getFirst().get(20,TimeUnit.SECONDS);
             for (var future : ids) assertEquals(task,future.get(20,TimeUnit.SECONDS));
+            assertThrows(IllegalArgumentException.class, () -> tasks.submit(
+                    new TaskPlan(plan.owner(),plan.key(),root,"original","private-prompt",1,1,true),marker.toCharArray()));
             var id = task.toString();
             outbox.publish(id);
             String message = id + ":1";

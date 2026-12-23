@@ -33,7 +33,9 @@ final class TaskWorker {
                 return true;
             }
             tasks.tx.executeWithoutResult(s -> intent(id,token));
-            ChatResult result = tasks.chat.execute(context.grant(),context.request());
+            ChatResult result = context.request().stream()
+                    ? tasks.chat.execute(context.grant(),context.request(),tasks.progress.listener(id))
+                    : tasks.chat.execute(context.grant(),context.request());
             for (int retry = 0; retry < 3; retry++) {
                 try {
                     tasks.tx.executeWithoutResult(s -> settle(id,token,result));
@@ -90,6 +92,7 @@ final class TaskWorker {
                 UPDATE evaluation_attempt SET phase='SENDING',intent_at=NOW(6)
                 WHERE task_id=? AND execution_token=? AND phase='CLAIMED' AND quota='RESERVED'
                 """,id,token));
+        tasks.progress.sending(id);
     }
 
     private void settle(String id,String token,ChatResult result) {
@@ -112,6 +115,7 @@ final class TaskWorker {
                 """,quota,result.state().name(),result.reason().name(),result.status(),
                 answer == null ? null : answer.promptTokens(),answer == null ? null : answer.completionTokens(),
                 answer == null ? null : answer.totalTokens(),id,token));
+        tasks.progress.save(id,result.measurement(),true);
     }
 
     private void abandon(String id,String state) {
@@ -128,6 +132,7 @@ final class TaskWorker {
                         unknown ? "UNRESOLVED" : "NEED_AUTH",id,state));
             }
             closeEvent(id);
+            tasks.progress.save(id,unknown ? null : io.routelens.chat.Measurement.missing("NEED_AUTH"),true);
         });
         tasks.release(id);
     }
