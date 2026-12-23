@@ -2,7 +2,7 @@ import { createRouter, type RouterHistory } from 'vue-router'
 import UserLayout from '../layouts/UserLayout.vue'
 import AdminLayout from '../layouts/AdminLayout.vue'
 
-export function createAppRouter(history: RouterHistory) {
+export function createAppRouter(history: RouterHistory, separated = false) {
   const router = createRouter({
     history,
     routes: [
@@ -13,6 +13,10 @@ export function createAppRouter(history: RouterHistory) {
           path: '',
           component: () => import('../views/HomeView.vue'),
           meta: { title: '线路测评' },
+        }, {
+          path: separated ? 'evaluate/:mode(demo|live)?' : 'evaluate',
+          component: separated ? () => import('../views/EvaluationEntry.vue') : () => import('../views/EvaluationView.vue'),
+          meta: { title: '单次测评' },
         }],
       },
       {

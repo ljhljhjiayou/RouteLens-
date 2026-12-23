@@ -66,6 +66,12 @@ TaskPlan 最后一位 stream 默认 false。显式 true 时仅请求一次，要
 
 流式成功需要索引 0 的有效正文、结束原因和完整 [DONE]。明确的 HTTP 拒绝、错误事件、完整坏事件或错误媒体类型按 RECEIVED 失败。缺少 [DONE] 即断开、超时、取消或超过 1 MiB 且无确定结果时按 UNKNOWN 保留占用。总时限 30 秒，心跳不续期。密钥跨事件回显时拦截结果，禁用原始报文日志。
 
+### 浏览器报告字段
+
+任务快照只提供 taskId、state、events、cursor 与终态 report。阶段时间 elapsedNs 和 measurement 中 firstByteNs、firstTextNs、lastTextNs、endNs 均是从首次写请求前起算的相对纳秒，页面除以 1,000,000 展示毫秒。created、updated 是任务时间。report 的 httpStatus、reason、totalTokens 分别为已知上游状态、受控原因和声明总用量。limit、used、occupied 为次数，UNKNOWN 保留一次待核实，不能据此推算账单。
+
+measurement 提供 version、characters、firstCharacters、batches、charactersPerSecond、completionTokens、reasoningTokens、nonText、conflict、estimatedTokensPerSecond、tokenSource。characterReason 和 tokenReason 解释缺失值，如 SINGLE_BATCH、ZERO_INTERVAL、NO_USAGE、CONFLICT、NON_TEXT_OR_UNKNOWN。NO_VISIBLE_TEXT 表示完整结束但没有正文，EMPTY_BODY 表示零字节 EOF，INCOMPLETE_STREAM 表示输出未正常结束。失败不计算速度，空值不补零。报告不保存原始线路、密钥、提示词或回答。
+
 ## V0.2 任务模式
 
 默认关闭，健康入口和单一 JAR 保持独立。仅单实例运行，停止旧实例后再启动。按中间件说明先初始化业务库及队列。显式设置 RL_TASKS_ENABLED=true、RL_TASK_DB_PORT、RL_TASK_MQ_PORT 和 RL_TASK_DB_PASSWORD（仅 app 的 APP_PASSWORD），地址固定本机回环。不要整体导入 .env。缺项、库版本或路由不可用时先修复再启用。
@@ -89,6 +95,12 @@ TaskPlan 最后一位 stream 默认 false。显式 true 时仅请求一次，要
 ```powershell
 mvn -f backend/pom.xml test "-Dtest=ChatAccessTest#streamFlow" "-Dsurefire.failIfNoSpecifiedTests=false"
 ```
+
+### V0.2 本机页面
+
+先完成 V002 与任务模式配置。仅在可信个人电脑上使用真实密钥。设置 SERVER_ADDRESS=127.0.0.1、RL_TASKS_ENABLED=true、RL_PROGRESS_ENABLED=true、RL_EVALUATION_ENABLED=true，使用上文的业务数据库与队列配置运行后端 JAR。在 frontend 执行 npm run dev，从[前端首页](http://localhost:5173/)进入真实测评，后端无需前端构建目录。仅使用仓库内置的本机开发代理。若需兼容原单模式，请在 frontend 执行 npm run build，启动后端前将 RL_EVALUATION_DIST 设为 frontend/dist 的绝对路径，再访问 http://127.0.0.1:8080/evaluate。免费复测见[演示指南](../docs/evaluation-demo.md)。
+
+页面会话限 30 分钟且重启失效，任务凭证限 5 分钟。仅当前标签页保存最近一次意图关联号、任务号与序号。丢失回执时只查询。会话失效后请核对上游记录，不要直接重测。真实模式确认后可能计费。停用前停止提交、核对在途任务，正常关闭应用，移除 RL_EVALUATION_ENABLED 和 RL_EVALUATION_DIST 后重启即可退回原联调模式，不删除数据，不重放待核实任务。关闭全部三项开关可回到仅健康检查。
 
 ### 显式集成验收
 

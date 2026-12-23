@@ -13,7 +13,7 @@ const dimensions = [
       <small>ROUTELENS &nbsp; / &nbsp; 线路观察</small>
       <h1>大模型线路<span>测评</span></h1>
       <p>了解中转线路的模型表现、服务可靠性与实际成本，为选择线路提供参考。</p>
-      <div class="notice">测评功能开发中，当前仅提供项目介绍</div>
+      <RouterLink class="notice" to="/evaluate">开始单次测评　→</RouterLink>
     </div>
     <img src="../assets/routes.svg" alt="" />
   </section>
@@ -43,7 +43,7 @@ small, h1 span { color: #6aefcc; }
 small { letter-spacing: 2px; }
 h1 { font-size: clamp(28px, 4.4vw, 60px); margin: 24px 0 12px; }
 .hero p { max-width: 25em; font-size: 18px; color: #c6dbe2; }
-.notice { margin-top: 32px; font-size: 14px; color: #b6d9d9; }
+.notice { display:inline-block; margin-top: 20px; padding:14px 22px; border-radius:10px; font-weight:700; text-decoration:none; background:#6aefcc; color:#102a3a; }
 .notice::before {
   content: '';
   display: inline-block;
@@ -51,7 +51,7 @@ h1 { font-size: clamp(28px, 4.4vw, 60px); margin: 24px 0 12px; }
   height: 7px;
   margin: 0 10px 2px 0;
   border-radius: 50%;
-  background: #6aefcc;
+  background: var(--teal);
 }
 .overview { margin: 48px 0; }
 ol { display: grid; grid-template-columns: repeat(4, 1fr); padding: 0; gap: 30px; list-style: none; }

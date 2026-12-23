@@ -45,8 +45,11 @@ public final class ProgressEndpoint {
     }
 
     static boolean local(HttpServletRequest req) {
-        if (!loopback(req.getLocalAddr()) || !loopback(req.getRemoteAddr()) || req.getQueryString()!=null
-                || !"GET".equals(req.getMethod())) return false;
+        return "GET".equals(req.getMethod()) && sameOrigin(req);
+    }
+
+    static boolean sameOrigin(HttpServletRequest req) {
+        if (!loopback(req.getLocalAddr()) || !loopback(req.getRemoteAddr()) || req.getQueryString()!=null) return false;
         for (String h : Collections.list(req.getHeaderNames())) {
             if (h.equalsIgnoreCase("Forwarded") || h.toLowerCase(Locale.ROOT).startsWith("x-forwarded-")) return false;
         }

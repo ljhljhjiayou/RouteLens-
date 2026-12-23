@@ -42,6 +42,49 @@ class TaskDatabaseTest {
                 "fixture-key".toCharArray());
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+        "OK,RECEIVED,SUCCEEDED,1,0", "NO_VISIBLE_TEXT,RECEIVED,FAILED_RECEIVED,1,0",
+        "EMPTY_BODY,UNKNOWN,UNKNOWN,0,1", "INCOMPLETE_STREAM,UNKNOWN,UNKNOWN,0,1"
+    })
+    void browserReport(ChatResult.Reason reason, ChatResult.State outcome, String state, int used, int held) throws Exception {
+        var key=UUID.randomUUID();
+        var p=new TaskPlan(owner,key,plan.root(),"m:v1","fixture",1,1,true);
+        UUID id=tasks.submit(p,"fixture-key".toCharArray());
+        assertEquals(id,tasks.submission(owner,key).orElseThrow());
+        assertTrue(tasks.submission("guest:other",key).isEmpty());
+        assertTrue(tasks.snapshot("guest:other",id).isEmpty());
+        boolean ok=reason==ChatResult.Reason.OK;
+        Long first=ok || reason==ChatResult.Reason.INCOMPLETE_STREAM ? 800L : null;
+        var measure=new Measurement(1,100L,first,first,1600L,0,0,0,ok ? 10.0 : null,
+                ok ? null : reason.name(),null,null,false,false,null,"NO_USAGE",null);
+        when(chat.execute(any(),any(),any())).thenReturn(new ChatResult(outcome,reason,200,null,measure));
+        var worker=new TaskWorker(tasks);
+        var before=tasks.snapshot(owner,id).orElseThrow();
+        assertNull(before.report());
+        assertEquals(1,before.cursor());
+        var run=CompletableFuture.runAsync(() -> assertTrue(worker.consume(id.toString())));
+        do {
+            var current=tasks.snapshot(owner,id).orElseThrow();
+            assertEquals(current.events().size(),current.cursor());
+            assertEquals(current.events().getLast().kind().equals("terminal"),current.report()!=null);
+            assertEquals(state.equals(current.state()),current.report()!=null);
+        } while(!run.isDone());
+        run.get();
+        assertTrue(worker.consume(id.toString()));
+        verify(chat).execute(any(),any(),any());
+        var snap=tasks.snapshot(owner,id).orElseThrow();
+        var report=snap.report();
+        assertEquals(state,report.state());
+        assertEquals(reason.name(),report.reason());
+        assertEquals(used,report.used());
+        assertEquals(held,report.occupied());
+        assertEquals(measure,report.measurement());
+        assertTrue(java.time.Duration.between(report.created(),java.time.Instant.now()).abs().toMinutes()<2);
+        var json=new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules().writeValueAsString(snap);
+        for (var marker : List.of(owner,plan.root(),"fixture","m:v1","fixture-key")) assertFalse(json.contains(marker));
+    }
+
     @Test void milestones() throws Exception {
         var zero = stream(0);
         assertEquals(2,count("progress",zero.toString()));

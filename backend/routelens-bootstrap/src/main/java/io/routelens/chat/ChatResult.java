@@ -7,7 +7,7 @@ public record ChatResult(State state, Reason reason, Integer status, Answer answ
     public enum State { UNSENT, RECEIVED, UNKNOWN }
     public enum Reason {
         OK, INVALID, NEED_AUTH, CAPACITY, CANCELLED, EXPIRED, TARGET, TLS, CONNECTION,
-        REDIRECT, AUTHENTICATION, FORBIDDEN, LIMITED, SERVER, HTTP, PROTOCOL, TOO_LARGE, TIMEOUT, UNSAFE
+        REDIRECT, AUTHENTICATION, FORBIDDEN, LIMITED, SERVER, HTTP, PROTOCOL, NO_VISIBLE_TEXT, EMPTY_BODY, INCOMPLETE_STREAM, TOO_LARGE, TIMEOUT, UNSAFE
     }
     public record Answer(String protocol, String requestedModel, String returnedModel,
                          String text, String finishReason, Long promptTokens, Long completionTokens, Long totalTokens) {

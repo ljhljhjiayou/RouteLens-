@@ -174,7 +174,7 @@ class ChatAccessTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings={"refused","wrong","empty","broken","incomplete","limit","error","leak","timeout","cancel"})
+    @org.junit.jupiter.params.provider.ValueSource(strings={"refused","wrong","empty","zero","heartbeat","broken","incomplete","limit","error","leak","timeout","cancel"})
     void streamFailure(String mode, CapturedOutput output) throws Exception {
         stream=true;
         var reason=PROTOCOL;
@@ -182,10 +182,12 @@ class ChatAccessTest {
         switch(mode) {
             case "refused" -> { status=400; reason=HTTP; }
             case "wrong" -> stream=false;
-            case "empty" -> body=END;
+            case "empty" -> { body=END; reason=NO_VISIBLE_TEXT; }
+            case "zero" -> { body=""; state=UNKNOWN; reason=EMPTY_BODY; }
+            case "heartbeat" -> { body=": heartbeat\n\n"; state=UNKNOWN; reason=INCOMPLETE_STREAM; }
             case "broken" -> body="data: bad\n\n";
             case "error" -> { body="data: {\"error\":\"bad\"}\n\n"; reason=SERVER; }
-            case "incomplete" -> { body=FIRST_TEXT+LAST_TEXT; state=UNKNOWN; }
+            case "incomplete" -> { body=FIRST_TEXT+LAST_TEXT; state=UNKNOWN; reason=INCOMPLETE_STREAM; }
             case "limit" -> { body="x".repeat(1048577); state=UNKNOWN; reason=TOO_LARGE; }
             case "leak" -> {
                 body=FIRST_TEXT.replace("abc",secret.substring(0,7))+LAST_TEXT.replace("12345",secret.substring(7))+END;

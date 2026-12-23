@@ -122,10 +122,39 @@ public final class EvaluationTasks {
     private static String kind(String owner) { return owner.substring(0,owner.indexOf(':')); }
     private static byte[] identity(String owner) { return owner.substring(owner.indexOf(':') + 1).getBytes(UTF_8); }
 
+    public Optional<UUID> submission(String owner, UUID key) {
+        return db.query("""
+                SELECT task_id FROM evaluation_task WHERE owner_kind=? AND owner_id=? AND idempotency_key=?
+                """, (rs,i) -> UUID.fromString(rs.getString(1)),kind(owner),identity(owner),key.toString())
+                .stream().findFirst();
+    }
+
+    record Snapshot(UUID taskId, String state, List<TaskProgress.Event> events, int cursor, View report) {}
+
+    Optional<Snapshot> snapshot(String owner, UUID id) {
+        var read = new TransactionTemplate(tx.getTransactionManager());
+        read.setIsolationLevel(TransactionTemplate.ISOLATION_REPEATABLE_READ);
+        read.setReadOnly(true);
+        return read.execute(s -> query(owner,id).flatMap(view -> {
+            var events = progress.events(id.toString());
+            if (events.isEmpty()) return Optional.empty();
+            var last = events.getLast();
+            return Optional.of(new Snapshot(id,view.state(),events,last.seq(),
+                    last.kind().equals("terminal") ? view : null));
+        }));
+    }
+
+    // Read server epoch seconds so a local JVM and a UTC database agree on the same instant.
+    private static Instant instant(java.math.BigDecimal epoch) {
+        return Instant.ofEpochSecond(epoch.longValue(),epoch.remainder(java.math.BigDecimal.ONE)
+                .movePointRight(9).longValueExact());
+    }
+
     public Optional<View> query(String owner, UUID id) {
         if (owner == null || !owner.matches("(user|guest):[a-zA-Z0-9_-]{1,128}")) return Optional.empty();
         return db.query("""
-                SELECT state,request_limit,quota,reason,http_status,total_tokens,created_at,updated_at,summary
+                SELECT state,request_limit,quota,reason,http_status,total_tokens,
+                       UNIX_TIMESTAMP(created_at) AS created_epoch,UNIX_TIMESTAMP(updated_at) AS updated_epoch,summary
                 FROM evaluation_task LEFT JOIN evaluation_attempt USING(task_id)
                 LEFT JOIN evaluation_measurement USING(task_id)
                 WHERE task_id=? AND owner_kind=? AND owner_id=?
@@ -134,7 +163,7 @@ public final class EvaluationTasks {
             return new View(id,rs.getString("state"),rs.getInt("request_limit"),
                     "HELD".equals(quota) || "RESERVED".equals(quota) ? 1 : 0, "USED".equals(quota) ? 1 : 0,
                     rs.getString("reason"),rs.getObject("http_status",Integer.class),rs.getObject("total_tokens",Long.class),
-                    rs.getTimestamp("created_at").toInstant(),rs.getTimestamp("updated_at").toInstant(),
+                    instant(rs.getBigDecimal("created_epoch")),instant(rs.getBigDecimal("updated_epoch")),
                     TaskProgress.decode(rs.getString("summary")));
         }, id.toString(), kind(owner), identity(owner)).stream().findFirst();
     }

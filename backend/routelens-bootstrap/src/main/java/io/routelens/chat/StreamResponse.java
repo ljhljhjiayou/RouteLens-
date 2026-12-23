@@ -33,8 +33,11 @@ final class StreamResponse {
         boolean cr = false, first = true;
         // Only HttpCore buffers input. Never prefetch the next batch before dispatching a delimiter.
         for (int size=0;;size++) {
-            int c = in.read();
-            if (c == -1) return new ChatResult(UNKNOWN,PROTOCOL,200,null);
+            int c;
+            try { c = in.read(); }
+            catch (java.net.SocketTimeoutException timeout) { throw timeout; }
+            catch (IOException broken) { return new ChatResult(UNKNOWN,INCOMPLETE_STREAM,200,null); }
+            if (c == -1) return new ChatResult(UNKNOWN,size == 0 ? EMPTY_BODY : INCOMPLETE_STREAM,200,null);
             if (size >= limit) return new ChatResult(UNKNOWN,TOO_LARGE,200,null);
             if (cr && c == '\n') { cr = false; continue; }
             cr = c == '\r';
@@ -70,7 +73,8 @@ final class StreamResponse {
         if (payload.equals("[DONE]")) {
             String answer = text.toString();
             if (contaminated.test(answer) || contaminated.test(requested)) return failed(UNSAFE);
-            if (finish == null || finish.isBlank() || meter.snapshot("PENDING").firstTextNs() == null)
+            if (meter.snapshot("PENDING").firstTextNs() == null) return failed(NO_VISIBLE_TEXT);
+            if (finish == null || finish.isBlank())
                 return failed(PROTOCOL);
             return new ChatResult(RECEIVED,OK,200,new ChatResult.Answer("chat.completions",requested,
                     model,answer,finish,prompt,meter.completion,total));
