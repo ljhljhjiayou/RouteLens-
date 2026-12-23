@@ -6,6 +6,8 @@
   "engines": { "node": "24.x", "npm": "11.x" },
   "scripts": {
     "dev": "vite",
+    "dev:local": "vite --mode integration",
+    "check:local": "node local/health.ts",
     "type-check": "vue-tsc --noEmit",
     "test": "vitest run",
     "build": "npm run type-check && vite build",

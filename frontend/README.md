@@ -1,5 +1,11 @@
 # RouteLens 前端
 
+## 本地联调
+
+按[根目录指南](../README.md)完成准备后，在这里执行 `npm run dev:local`，另开终端执行 `npm run check:local`。前者仅在联调模式开放 GET /__local/health，转发到本机 /actuator/health，后者检查直连与代理并分别报告结果。默认 127.0.0.1 的前端端口为 5173、后端为 8080。两个终端的 RL_FRONTEND_PORT 和 SERVER_PORT 必须一致。普通开发和预览不启用代理。
+
+## 独立开发
+
 使用 Node.js 24 和 npm 11。在仓库根目录进入 frontend 后执行以下命令。无需启动后端、中间件或配置密钥。
 
 ```sh
