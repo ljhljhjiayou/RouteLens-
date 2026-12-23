@@ -17,9 +17,24 @@ lifecycle:
         已勾选项保持不变。部分完成、证据不足、映射不明的条目保持原状并说明原因。
         不改动其他条目、归档文件或任务描述。运行 openspec list --json 核对总进度，
         在归档结果中报告本次勾选的任务编号、跳过原因及总规划完成数。
+    commit-archived-change:
+      title: 提交本次归档及对应实现
+      instructions: |
+        归档成功且总规划核对结束后，为当前 Change 自动创建一次本地 Git 提交，无需再次确认。
+        核查 Git 工作区和暂存区，对照归档内容，只纳入本次实现、测试、相关文档、配置、
+        原变更目录移除、归档目录、主规范和本次总规划进度。仅按明确路径或差异块暂存并提交。
+        保留无关修改和已有暂存状态，排除真实凭据、本机配置、依赖及构建产物。
+        提交前运行 openspec validate --all --strict 并检查待提交差异。
+        无对应差异时跳过，不创建空提交。若范围无法安全分离、发现敏感信息、校验或提交失败，
+        停止并报告原因与已归档状态，不改写历史或绕过 Git 钩子。
+        用符合 Conventional Commits 的中文摘要描述实际变更。核对提交内容和剩余工作区，
+        报告短提交号、标题和未提交项。不要自动推送。
   triggers:
     - on: change.archive.completed
       action: sync-product-progress
+      mode: auto
+    - on: change.archive.completed
+      action: commit-archived-change
       mode: auto
 
 # Project context (optional)
