@@ -39,3 +39,9 @@
 Docker Desktop 的 Linux 环境本次可用约 7.56 GiB。五个常驻容器采样合计约 1.25 GiB，验证客户端采样约 96 MiB，执行器约 53 MiB。采样不代表峰值，未包含 Docker Desktop、WSL 和宿主开发工具。建议先保留本机默认资源设置，用 `docker stats --no-stream` 观察，开发结束后按需停止。初次拉取耗时取决于网络。
 
 本地网络为两个桥接网络。验证工具和 NameServer 只连内部网络，四个发布入口另外接入 local 网络供宿主机回环访问。请勿将管理台、数据库或消息代理公开部署。若初次启动失败，先查看 `docker compose --profile "*" ps -a`，确认数据库版本、凭据和路由，修复后 stop 再 up。先停止应用再验收独立启动，切勿直接删除卷来处理启动失败。
+
+## V0.2 任务资源
+
+在本目录完成 up 和 ready 后执行 `node ctl.mjs tasks $project`。仅迁移步骤通过容器本地管理员执行 migrations/V001__evaluation.sql，业务端沿用 app，不授予建表权限。新库与现有卷都可重复执行，先备份已有业务数据。若版本或结构不符请停止并检查迁移历史，不删除数据卷。独立创建 RL_EVALUATION_TASK 和 RL_EVALUATION_TASK_GROUP，不替换 RL_CHECK。以 `node ctl.mjs mq $project` 复查原探针。宿主机访问 Proxy 应使用 MQ_PORT，不能使用容器服务名。
+
+宿主机业务消费要求独立 Proxy 使用 CLUSTER 模式及请求端口。升级内嵌 Proxy 部署时，先用原项目名 stop 再 up，保留 .env 与原卷。容器探针访问 proxy:8081，宿主机访问 127.0.0.1 的 MQ_PORT。TCP 可达但客户端超时时检查是否仍在使用内嵌 Proxy 并返回容器 IP。独立 Proxy 增加一个 JVM，请用 docker stats 评估本机资源。

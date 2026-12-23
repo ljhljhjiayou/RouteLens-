@@ -45,6 +45,8 @@ public record ChatRequest(Scope scope, String model, String text) {
         require(scope != null && valid(model) && valid(text) && model.length() <= 65536 && text.length() <= 65536);
     }
 
+    public void validateSize() { body(); }
+
     byte[] body() {
         try {
             byte[] data = JSON.writeValueAsBytes(Map.of("model", model, "stream", false,

@@ -136,6 +136,15 @@ class ChatAccessTest {
         assertEquals(8L,a.totalTokens());
     }
 
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="RL_TASK_IT",matches="true")
+    void queuedCall() throws Exception {
+        io.routelens.task.TaskFlowTest.verifyFlow(client, scope.root(), secret);
+        assertTrue(valid.get());
+        assertEquals(1,hits.get());
+        assertEquals(1,resolutions.get());
+    }
+
     @Test void mismatch() throws Exception {
         scope = new Scope("user:1","t",scope.root().replace("relay","wrong"));
         assertEquals(TLS,runCall().reason());

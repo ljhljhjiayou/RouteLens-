@@ -69,9 +69,24 @@ services:
       HEAP_OPTS: "-Xms256m -Xmx768m -Xmn128m -XX:MaxDirectMemorySize=384m"
       JAVA_OPT_EXT: "-XX:ActiveProcessorCount=2"
     volumes: ["messages:/home/rocketmq/store", "./broker.conf:/tmp/rl.conf:ro"]
+    command: sh mqbroker -c /tmp/rl.conf
+    healthcheck:
+      test: ["CMD","bash","-c","echo > /dev/tcp/127.0.0.1/10911"]
+      interval: 4s
+      retries: 30
+
+  proxy:
+    image: *rocket
+    depends_on:
+      broker: {condition: service_healthy}
+    environment:
+      NAMESRV_ADDR: namesrv:9876
+      HEAP_OPTS: "-Xms128m -Xmx384m -Xmn64m"
+      JAVA_OPT_EXT: "-XX:ActiveProcessorCount=2"
+    volumes: ["./proxy.json:/tmp/rl-proxy.json:ro"]
     networks: [default, local]
     ports: ["127.0.0.1:${MQ_PORT}:8081"]
-    command: sh mqbroker -c /tmp/rl.conf --enable-proxy
+    command: sh mqproxy -n namesrv:9876 -pm CLUSTER -pc /tmp/rl-proxy.json
     healthcheck:
       test: ["CMD","bash","-c","echo > /dev/tcp/127.0.0.1/8081"]
       interval: 4s

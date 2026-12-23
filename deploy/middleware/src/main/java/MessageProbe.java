@@ -14,7 +14,7 @@ public final class MessageProbe {
             String run = args[0];
             if (!run.matches("[a-f0-9]{32}")) throw new IllegalArgumentException();
             var api = ClientServiceProvider.loadService();
-            var config = ClientConfiguration.newBuilder().setEndpoints("broker:8081")
+            var config = ClientConfiguration.newBuilder().setEndpoints("proxy:8081")
                     .enableSsl(false).setRequestTimeout(Duration.ofSeconds(4)).build();
             var all = new FilterExpression("*", FilterExpressionType.TAG);
             try (var consumer = api.newSimpleConsumerBuilder().setClientConfiguration(config)

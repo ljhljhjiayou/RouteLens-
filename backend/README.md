@@ -57,3 +57,31 @@ java -jar backend/routelens-bootstrap/target/routelens-bootstrap-0.1.0-SNAPSHOT.
 计数缺失或异常为 null，模型名和用量仅代表上游返回值。调用方不得将 Answer 原文写入日志。认证失败、权限、限流、跳转及上游错误分开返回。DNS 3 秒，连接和 TLS 各 5 秒，读取空闲 10 秒，总时限 30 秒，响应最大 1 MiB。仅使用可直达的 HTTPS 域名与简单路径，所有重定向均拒绝。
 
 地址策略按 2026-12-23 查阅的 IANA [IPv4](https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml) 和 [IPv6](https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry.xhtml) 特殊用途表保守排除整个特殊前缀。部署前复核表和网络出口隔离。完整构建在测试目录使用 JDK keytool 生成临时证书，模拟解析仅连接回环，生产无放行配置。
+
+## V0.2 任务模式
+
+默认关闭，健康入口和单一 JAR 保持独立。仅单实例运行，停止旧实例后再启动。按中间件说明先初始化业务库及队列。显式设置 RL_TASKS_ENABLED=true、RL_TASK_DB_PORT、RL_TASK_MQ_PORT 和 RL_TASK_DB_PASSWORD（仅 app 的 APP_PASSWORD），地址固定本机回环。不要整体导入 .env。缺项、库版本或路由不可用时先修复再启用。
+
+可信内部执行方使用 EvaluationTasks.submit 提交 TaskPlan，owner 采用 user 或 guest 前缀加冒号及内部 ID，不可传入认证令牌。一次新意图分配一个 UUID，重试必须沿用原键。所有者与键相同且规范化计划一致时返回原任务，密钥更换不续期，同键异参返回 IDEMPOTENCY_CONFLICT。默认版本 1、额度 1，显式 0 仅保存 LIMIT_REACHED。其他次数拒绝。通过 query 按所有者查询，非本人和不存在均不可见。提交后传入的密钥数组会被清空。
+
+### 投递与故障核对
+
+提交事务写入任务和 PENDING 事件，提交后唤醒投递器。PUBLISHING 租约 15 秒，异常退避 1–30 秒。SENT 表示 MQ 已返回，60 秒仍未消费可再投原任务。CLOSED 表示已领取或失效。积压时先查 MQ 路由、数据库和授权剩余时间。检查死信时核对任务状态，禁止人工重放未决调用。
+
+消费先领取 CLAIMED，再将 SENDING 意图提交后调用上游。收到响应记 USED，确定未发送记 RELEASED，结果不明记 HELD。进程重启后 QUEUED 和 CLAIMED 失去授权转 NEED_AUTH，SENDING 转 UNKNOWN。按任务 ID 对照时间、状态和上游账单人工核实，未知不能推定零消费。当前不支持原地续权或自动解冻。停机先停内部提交、停止投递和拉取，限时等待在途结算。回退关闭任务模式再恢复兼容包，保留表和队列，不与旧实例重叠运行。
+
+### 显式集成验收
+
+仅在专用测试项目中执行。验收会写入任务、消费业务消息并核对未完成状态，禁止连接共享库和日常队列。先按 [中间件指南](../deploy/middleware/README.md) 使用独立项目名执行 up、tasks 和 mq。停止其他任务实例。打开新 PowerShell 从仓库根目录执行以下命令，只传入三个所需配置，测试后关闭该窗口。
+
+```powershell
+foreach ($line in Get-Content deploy/middleware/.env) {
+    if ($line -match '^APP_PASSWORD=(.+)$') { $env:RL_TASK_DB_PASSWORD = $Matches[1] }
+    if ($line -match '^MYSQL_PORT=(\d+)$') { $env:RL_TASK_DB_PORT = $Matches[1] }
+    if ($line -match '^MQ_PORT=(\d+)$') { $env:RL_TASK_MQ_PORT = $Matches[1] }
+}
+$env:RL_TASK_IT = 'true'
+mvn -f backend/pom.xml clean verify
+```
+
+确认 TaskDatabaseTest 和 ChatAccessTest.queuedCall 实际执行，无失败或跳过。RL_TASK_IT 只启用测试，应用运行请另开终端使用上文三个配置和 RL_TASKS_ENABLED。测试通过后用原项目名 stop。默认构建跳过需要独立环境的用例。

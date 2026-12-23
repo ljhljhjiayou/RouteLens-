@@ -157,14 +157,14 @@ async function port(key) {
     s.once('connect',()=>done(true))
   }))
 }
-async function routes(init) {
+async function routes(init, topic='RL_CHECK') {
   await port('MQ_PORT')
   // The Proxy may accept TCP connections before the Broker registers.
   if (init) {
     await waitFor(()=>dc(['exec','-T','broker','sh','mqadmin','clusterList',
       '-n','namesrv:9876']).includes('rl-broker'))
   }
-  const result = dc(['exec','-T','broker','sh','-ec',`
+  const script = `
     export NAMESRV_ADDR=namesrv:9876
     if [ "$1" = init ]; then
       if ! grep -qs '"RL_CHECK"' /home/rocketmq/store/config/topics.json; then
@@ -181,10 +181,11 @@ async function routes(init) {
       sleep 1
     done
     exit 1
-  `,'sh',init?'init':'read'])
+  `.replaceAll('RL_CHECK',topic)
+  const result = dc(['exec','-T','broker','sh','-ec',script,'sh',init?'init':'read'])
   if (!result.includes('rl-broker')) {
     await waitFor(()=>dc(['exec','-T','broker','sh','mqadmin','topicRoute',
-      '-n','namesrv:9876','-t','RL_CHECK']).includes('rl-broker'))
+      '-n','namesrv:9876','-t',topic]).includes('rl-broker'))
   }
 }
 function message(mode) {
@@ -257,6 +258,15 @@ async function main() {
   if (action==='stop') return stage('stop',90,()=>dc(['down','--timeout','10'],undefined,85000))
   await stage('config',20,config)
   if (action==='preflight') return
+  if (action==='tasks') {
+    await stage('task schema',30,()=>{
+      sql(readFileSync('migrations/V001__evaluation.sql','utf8'))
+      requireOk(sql('SELECT version FROM routelens.evaluation_schema','app')==='1','schema version')
+      requireOk(sql(`SELECT COUNT(*) FROM information_schema.referential_constraints
+        WHERE constraint_schema='routelens' AND referenced_table_name='evaluation_task'`)==='2','foreign keys')
+    })
+    return stage('task routes',60,()=>routes(true,'RL_EVALUATION_TASK'))
+  }
   if (['keep','read','remove'].includes(action)) return stage('marker',30,()=>marker(action,action==='keep'?run:arg))
   if (action==='storage') {
     await stage('MySQL',30,()=>database(true))
@@ -271,7 +281,7 @@ async function main() {
     if (action==='check') planned.push('message','registration','manual','callback')
     if (init) {
       schema()
-      await stage('containers',180,()=>dc(['up','-d','--wait','mysql','redis','broker'],undefined,remaining()))
+      await stage('containers',180,()=>dc(['up','-d','--wait','mysql','redis','proxy'],undefined,remaining()))
     }
     await stage('MySQL',30,async()=>{database(init);await port('MYSQL_PORT')},init)
     await stage('Redis',30,async()=>{redis();await port('REDIS_PORT')},init)
