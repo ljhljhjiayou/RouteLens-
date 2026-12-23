@@ -14,6 +14,10 @@
 
     <dependencies>
         <dependency>
+            <groupId>org.apache.httpcomponents.client5</groupId>
+            <artifactId>httpclient5</artifactId>
+        </dependency>
+        <dependency>
             <groupId>io.routelens</groupId>
             <artifactId>routelens-common</artifactId>
             <version>${project.version}</version>

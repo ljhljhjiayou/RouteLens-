@@ -37,3 +37,23 @@ java -jar backend/routelens-bootstrap/target/routelens-bootstrap-0.1.0-SNAPSHOT.
 ```
 
 关闭该会话或在停止应用后运行 `Remove-Item Env:SERVER_PORT` 恢复默认设置。
+
+## V0.2 内部单模型调用
+
+仅供后端可信任务执行方使用，无新增 HTTP 路由。示例根地址 https://relay.example/tenant/v1/ 配合模型 m-v1/group 和文本 hello，会构造 /tenant/v1/chat/completions 单条非流式请求。版本路径由调用方提供，禁止完整端点、查询、用户信息及编码路径。只接受单个字符串模型，JSON 最多 64 KiB。测试使用模拟站点，无需配置真实密钥。
+
+授权仅在当前 JVM 有效，按用户或游客会话、任务和规范化根地址绑定，最多 256 条，5 分钟到期。登记接管并清空传入字符数组，调用一次后释放。重启需重新授权，不将密钥交给队列。取消无法撤销上游已收到的请求。
+
+### 发送结果与检查
+
+使用 ChatAccess.register 取得随机引用，再以相同 Scope 和引用执行 execute，主动终止调用 cancel。Scope.owner 由可信调用方区分 user 与 guest。输入构造或授权登记不合法时抛出固定参数错误，容量不足时拒绝登记。仅在执行时解析目标，不支持配置代理或自动重发。
+
+| 状态 | 含义 |
+| --- | --- |
+| UNSENT | 发送前已拒绝或缺少授权 |
+| RECEIVED | 收到响应，需结合 reason 判断。仅 OK 提供文本 |
+| UNKNOWN | 可能已发出但未完整处理，保留已知 HTTP 状态，不推断零费用 |
+
+计数缺失或异常为 null，模型名和用量仅代表上游返回值。调用方不得将 Answer 原文写入日志。认证失败、权限、限流、跳转及上游错误分开返回。DNS 3 秒，连接和 TLS 各 5 秒，读取空闲 10 秒，总时限 30 秒，响应最大 1 MiB。仅使用可直达的 HTTPS 域名与简单路径，所有重定向均拒绝。
+
+地址策略按 2026-12-23 查阅的 IANA [IPv4](https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml) 和 [IPv6](https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry.xhtml) 特殊用途表保守排除整个特殊前缀。部署前复核表和网络出口隔离。完整构建在测试目录使用 JDK keytool 生成临时证书，模拟解析仅连接回环，生产无放行配置。

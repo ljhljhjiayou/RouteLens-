@@ -15,6 +15,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 class HealthEndpointTest {
 
     @Autowired
+    private org.springframework.context.ApplicationContext context;
+
+    @Test
+    void noBusinessRoutes() {
+        var mappings = context.getBean("requestMappingHandlerMapping",
+                org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping.class);
+        assertThat(mappings.getHandlerMethods().keySet())
+                .allMatch(mapping -> mapping.getPatternValues().equals(java.util.Set.of("/error")));
+        assertThat(context.getBean(io.routelens.chat.ChatAccess.class)).isNotNull();
+    }
+
+    @Autowired
     private TestRestTemplate client;
 
     @Test
