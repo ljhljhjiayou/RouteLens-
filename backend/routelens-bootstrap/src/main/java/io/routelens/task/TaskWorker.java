@@ -3,13 +3,11 @@ package io.routelens.task;
 import io.routelens.chat.ChatResult;
 import org.springframework.jdbc.core.JdbcTemplate;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import static io.routelens.chat.ChatResult.Reason.*;
 
 final class TaskWorker {
     private final EvaluationTasks tasks;
     private final JdbcTemplate db;
-    private final Set<String> running = ConcurrentHashMap.newKeySet();
 
     private final RequestStrategy strategy;
 
@@ -26,20 +24,40 @@ final class TaskWorker {
     // Local exclusion protects recovery from a live call. The database transition
     // below, not this set or the broker message id, grants the execution right.
     boolean consume(String id) {
-        if (!running.add(id)) return false;
+        if (!tasks.running.add(id)) return false;
+        var slot=tasks.capacity.get(id);
         String token = UUID.randomUUID().toString();
         boolean owned = false;
         try {
-            var context = tasks.context(id);
-            if (context == null) return recover(id);
-            boolean claimed = Boolean.TRUE.equals(tasks.tx.execute(s -> claim(id,token)));
-            if (!claimed) return terminal(id);
-            owned = true;
-            if (tasks.context(id) == null) {
-                abandon(id,"CLAIMED");
-                return true;
+            if (!tasks.capacity.ready(slot)) return recover(id);
+            try {
+                owned = Boolean.TRUE.equals(tasks.tx.execute(s -> claim(id,token)));
+            } catch (RuntimeException uncertain) {
+                // 领取回执不明时，只有已落库且令牌匹配的原尝试可以继续。
+                try {
+                    owned = Boolean.TRUE.equals(tasks.tx.execute(s -> db.query("""
+                            SELECT state,execution_token,phase FROM evaluation_task
+                            LEFT JOIN evaluation_attempt USING(task_id) WHERE task_id=? FOR UPDATE
+                            """,rs -> rs.next() && "CLAIMED".equals(rs.getString(1))
+                            && token.equals(rs.getString(2)) && "CLAIMED".equals(rs.getString(3)),id)));
+                } catch (RuntimeException unavailable) {
+                    tasks.release(slot);
+                    throw unavailable;
+                }
+                if (!owned) return terminal(id);
             }
-            tasks.tx.executeWithoutResult(s -> intent(id,token));
+            if (!owned) return recover(id);
+            tasks.capacity.claimed(slot);
+            var context = slot.context;
+            boolean sending = Boolean.TRUE.equals(tasks.tx.execute(s -> {
+                if (!tasks.capacity.authorized(slot)) return false;
+                intent(id,token);
+                return true;
+            }));
+            if (!sending) {
+                abandon(id,"CLAIMED","NEED_AUTH");
+                return terminal(id);
+            }
             ChatResult result = strategy.execute(context.request(),context.grant(),tasks.progress.listener(id));
             for (int retry = 0; retry < 3; retry++) {
                 try {
@@ -52,8 +70,8 @@ final class TaskWorker {
             }
             return false;
         } finally {
-            if (owned) tasks.release(id);
-            running.remove(id);
+            if (owned) tasks.release(slot);
+            tasks.running.remove(id);
         }
     }
 
@@ -70,6 +88,9 @@ final class TaskWorker {
     }
 
     boolean claim(String id,String token) {
+        // 等待行锁期间可能刚好越过派发期限，必须在锁内重查。
+        db.queryForList("SELECT task_id FROM evaluation_task WHERE task_id=? FOR UPDATE",id);
+        if (!tasks.capacity.ready(tasks.capacity.get(id))) return false;
         int won = db.update("""
                 UPDATE evaluation_task SET state='CLAIMED' WHERE task_id=? AND state='QUEUED' AND request_limit=1
                   AND EXISTS (SELECT 1 FROM evaluation_outbox WHERE task_id=? AND event_version=1 AND state<>'CLOSED')
@@ -123,12 +144,12 @@ final class TaskWorker {
         tasks.progress.save(id,result.measurement(),true);
     }
 
-    private void abandon(String id,String state) {
-        tasks.tx.executeWithoutResult(s -> {
+    private boolean abandon(String id,String state,String reason) {
+        return Boolean.TRUE.equals(tasks.tx.execute(s -> {
             boolean unknown = state.equals("SENDING");
             int changed = db.update("UPDATE evaluation_task SET state=? WHERE task_id=? AND state=?",
-                    unknown ? "UNKNOWN" : "NEED_AUTH",id,state);
-            if (changed == 0) return;
+                    unknown ? "UNKNOWN" : reason.equals("DISPATCH_TIMEOUT") ? "FAILED_UNSENT" : "NEED_AUTH",id,state);
+            if (changed == 0) return false;
             if (!state.equals("QUEUED")) {
                 one(db.update("""
                         UPDATE evaluation_attempt SET phase='FINISHED',finished_at=NOW(6),quota=?,outcome=?,reason=?
@@ -137,9 +158,9 @@ final class TaskWorker {
                         unknown ? "UNRESOLVED" : "NEED_AUTH",id,state));
             }
             closeEvent(id);
-            tasks.progress.save(id,unknown ? null : io.routelens.chat.Measurement.missing("NEED_AUTH"),true);
-        });
-        tasks.release(id);
+            tasks.progress.save(id,unknown ? null : io.routelens.chat.Measurement.missing(reason),true);
+            return true;
+        }));
     }
 
     private boolean recover(String id) {
@@ -149,9 +170,24 @@ final class TaskWorker {
                 """,String.class,id);
         if (states.isEmpty()) return terminal(id);
         String state = states.getFirst();
-        if (state.equals("QUEUED") && tasks.context(id) != null) return false;
-        if (Set.of("CLAIMED","SENDING","QUEUED").contains(state)) abandon(id,state);
-        return terminal(id);
+        var slot = tasks.capacity.get(id);
+        String reason = slot == null ? "NEED_AUTH" : tasks.capacity.failure(slot);
+        if (state.equals("QUEUED") && reason == null) return false;
+        if (Set.of("CLAIMED","SENDING","QUEUED").contains(state)) {
+            try {
+                if (abandon(id,state,state.equals("QUEUED") ? reason : "NEED_AUTH")) {
+                    tasks.release(slot);
+                    return true;
+                }
+            } catch (RuntimeException uncertain) {
+                // 先撤销本机执行资格，后续扫描按持久状态收尾。
+                tasks.release(slot);
+                throw uncertain;
+            }
+        }
+        if (!terminal(id)) return false;
+        tasks.release(slot);
+        return true;
     }
 
     void reconcile() {
@@ -161,9 +197,10 @@ final class TaskWorker {
                 """, (row, index) -> Map.entry(row.getString(1),row.getString(2)));
         for (var task : pending) {
             String id = task.getKey();
-            if (task.getValue().equals("QUEUED") && tasks.context(id) != null) continue;
-            if (!running.add(id)) continue;
-            try { recover(id); } finally { running.remove(id); }
+            var slot = tasks.capacity.get(id);
+            if (task.getValue().equals("QUEUED") && slot != null && tasks.capacity.failure(slot)==null) continue;
+            if (!tasks.running.add(id)) continue;
+            try { recover(id); } finally { tasks.running.remove(id); }
         }
     }
 }

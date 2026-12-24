@@ -110,3 +110,12 @@ mvn -f backend/pom.xml test "-Dtest=PlanningLauncher" "-Dsurefire.failIfNoSpecif
 2. 搜索 Foo 并保留两种大小写别名，补足 A 五行，B 手填五个不同别名。第一组 A 按次 0.02 USD，B 每百万输入 2、输出 8 USD，预计 1000 和 200 Token。验证首组 0.0236 USD、全计划十次、八项未知。重排、改价、预览、刷新均不应增加调用次数。检查会话存储无草稿及密钥，切模式不提交任务。
 3. 回到单次测评，使用 A 测试地址、合成值与任意测试模型，确认后立即切换计划，再返回查看报告。只应新增一次 POST。仅保留端别、方法、计数和断言结果，禁止导出带请求体的网络记录。
 4. 从根目录用 `New-Item -ItemType File backend/routelens-bootstrap/target/stop-planning` 正常退出。修改 RL_TEST_A 或 RL_TEST_B 后重新启动可选 ok、missing、auth、slow、partial、echo，分别覆盖正常、无目录、认证、超时、部分与回显。仅启动器读取场景，无浏览器控制接口。每次启动重置计数。关闭本轮前端及独立中间件，勿删除用户数据。
+
+## 3.4 隔离并发验收
+
+按上文准备隔离数据库、RocketMQ 与前端构建。一次只启动一个隔离消费者。运行 PlanningLauncher 前设置 `RL_TEST_HOLD=true`、`RL_TEST_B=ok`，用 18083 的 /evaluate 或指向该端口的 Vite /evaluate/live。只使用夹具地址和合成凭据，示例模型为 original。负载开关仅在测试启动器生效。
+
+1. 创建空文件 `backend/routelens-bootstrap/target/hold-planning`，使模拟推理等待，8 秒自动放行。用同一浏览器会话并发提交 6 个不同意图，再用表单确认第 7 项。应显示未受理，保留地址和模型、清除密钥与勾选，无待查询意图。删除标记并等前 6 项完成。
+2. 再设标记，先提交两项，表单重新确认第 3 项。用浏览器测试拦截器在后端返回 202 后丢弃这次回执。页面只按原键查询，显示等待。刷新后只按原任务号查询。会话存储只含 key、taskId、cursor。移除标记后核对每条路径共 9 次 POST 到模拟上游。
+3. 双向隔离用独立会话向 A、B 各填满 2 个运行和 8 个等待位置，在屏障解除前检查健康、本人快照、两次订阅、无密钥预览和目录查询。反向阻塞 8 个目录请求时仍应有 4 个推理请求重叠。后端 ConcurrencyLoadTest 留存各轮汇总和排空证据。
+4. 清理标记并停止 PlanningLauncher，再启动 EvaluationDemo 回归四场景。禁止将测试流量发送到日常使用的服务。

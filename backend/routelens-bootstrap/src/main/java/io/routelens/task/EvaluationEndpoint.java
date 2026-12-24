@@ -87,6 +87,13 @@ final class EvaluationEndpoint {
         Rejected(int status) { this.status=status; }
     }
 
+    record CapacityError(String code) {}
+
+    @ExceptionHandler(TaskCapacity.Full.class)
+    ResponseEntity<CapacityError> full() {
+        return ResponseEntity.status(429).cacheControl(CacheControl.noStore()).body(new CapacityError("TASK_CAPACITY"));
+    }
+
     @ExceptionHandler(Exception.class)
     ResponseEntity<Void> failure(Exception failure) {
         int status=failure instanceof Rejected rejected ? rejected.status :

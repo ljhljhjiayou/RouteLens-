@@ -18,7 +18,10 @@ public final class PlanningRelay implements AutoCloseable {
     private final ExecutorService handlers=Executors.newVirtualThreadPerTaskExecutor();
     private final InetAddress loop=InetAddress.getLoopbackAddress();
     public final AtomicInteger dnsCalls=new AtomicInteger();
-    public final Station a,b;
+    public final Station a,b,c;
+    public volatile Runnable postGate=()->{}, getGate=()->{};
+    public volatile long textDelay=1600;
+    public final AtomicInteger active=new AtomicInteger(), peak=new AtomicInteger();
     public final ChatAccess chat;
     public final ModelDirectory directory;
 
@@ -76,6 +79,11 @@ public final class PlanningRelay implements AutoCloseable {
                 valid=(messages || bearer) && (!get || (path.equals("/tenant/v1/models") && request.length==0));
                 System.out.printf("FIXTURE %s %s count=%d auth=%s valid=%s%n",side,get?"GET":"POST",count,
                         messages?"versioned":"bearer",valid);
+                if (get) getGate.run();
+                else {
+                    peak.accumulateAndGet(active.incrementAndGet(),Math::max);
+                    try { postGate.run(); } finally { active.decrementAndGet(); }
+                }
                 var headers=exchange.getResponseHeaders();
                 headers.set("Content-Type",get?"application/json":"text/event-stream");
                 if (echo!=null) headers.set("X-Echo",echo);
@@ -86,7 +94,7 @@ public final class PlanningRelay implements AutoCloseable {
                         exchange.sendResponseHeaders(200,0);
                         var stream=exchange.getResponseBody();
                         stream.write(ChatAccessTest.FIRST_TEXT.getBytes(UTF_8)); stream.flush();
-                        Thread.sleep(1600);
+                        Thread.sleep(textDelay);
                         stream.write((ChatAccessTest.LAST_TEXT+ChatAccessTest.USAGE+ChatAccessTest.END).getBytes(UTF_8));
                         return;
                     }
@@ -106,11 +114,16 @@ public final class PlanningRelay implements AutoCloseable {
     }
 
     public PlanningRelay(Path tmp,int portA,int portB) throws Exception {
+        this(tmp,portA,portB,false);
+    }
+
+    public PlanningRelay(Path tmp,int portA,int portB,boolean third) throws Exception {
         ChatAccessTest.certificates(tmp);
         a=new Station("a",portA);
         b=new Station("b",portB);
+        c=third ? new Station("c",0) : null;
         var tls=ChatAccessTest.context.getSocketFactory();
-        // 只在测试类路径拦截入口。限定完整目标和凭据，解析器也只认识这两个测试域名。
+        // 只在测试类路径拦截入口。限定完整目标和凭据，解析器也只认识已开启的测试域名。
         chat=spy(new ChatAccess(dns(),tls,Duration.ofSeconds(10)));
         doAnswer(call -> {
             guard(call.getArgument(0),call.getArgument(1));
@@ -124,7 +137,7 @@ public final class PlanningRelay implements AutoCloseable {
     }
 
     private void guard(ChatRequest.Scope scope,char[] key) {
-        if (!(scope.root().equals(a.root)||scope.root().equals(b.root)) || !Arrays.equals(KEY.toCharArray(),key)) {
+        if (!(scope.root().equals(a.root)||scope.root().equals(b.root)||c!=null && scope.root().equals(c.root)) || !Arrays.equals(KEY.toCharArray(),key)) {
             Arrays.fill(key,'\0');
             throw new IllegalArgumentException();
         }
@@ -133,13 +146,13 @@ public final class PlanningRelay implements AutoCloseable {
     PublicDns dns() {
         return new PublicDns(name -> {
             dnsCalls.incrementAndGet();
-            if (!name.equals("a.relay.example") && !name.equals("b.relay.example")) throw new UnknownHostException();
+            if (!name.equals("a.relay.example") && !name.equals("b.relay.example") && (c==null || !name.equals("c.relay.example"))) throw new UnknownHostException();
             return List.of(loop);
         },loop::equals);
     }
 
     @Override public void close() {
         chat.close(); directory.close();
-        a.server.stop(0); b.server.stop(0); handlers.shutdownNow();
+        a.server.stop(0); b.server.stop(0); if(c!=null) c.server.stop(0); handlers.shutdownNow();
     }
 }

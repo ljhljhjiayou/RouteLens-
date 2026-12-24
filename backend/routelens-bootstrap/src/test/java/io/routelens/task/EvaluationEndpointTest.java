@@ -75,6 +75,19 @@ class EvaluationEndpointTest {
         verifyNoInteractions(tasks,progress);
     }
 
+    @Test void capacityResponse() throws Exception {
+        var who=session();
+        when(tasks.submit(any(),any())).thenThrow(new TaskCapacity.Full())
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("unavailable"))
+                .thenThrow(new IllegalStateException("busy"));
+        var answer=mvc.perform(write(who,"/tasks").content(BODY)).andExpect(status().isTooManyRequests())
+                .andReturn().getResponse();
+        assertEquals("{\"code\":\"TASK_CAPACITY\"}",answer.getContentAsString());
+        assertEquals("no-store",answer.getHeader("Cache-Control"));
+        for (int i=0;i<2;i++) assertTrue(mvc.perform(write(who,"/tasks").content(BODY))
+                .andExpect(status().isServiceUnavailable()).andReturn().getResponse().getContentAsString().isEmpty());
+    }
+
     @Test void access() throws Exception {
         var a=session();
         var b=session();

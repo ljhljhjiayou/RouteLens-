@@ -1,5 +1,5 @@
 import { ref, onMounted, onUnmounted, computed, watch } from 'vue'
-import { api as requestApi, Failure, follow, type Session, type Snapshot, type Intent } from './evaluation'
+import { api as requestApi, Failure, CapacityRejected, follow, type Session, type Snapshot, type Intent } from './evaluation'
 
 const apiError: Record<number,string> = {
   400: '输入未通过校验，请核对地址、模型及密钥格式。',
@@ -73,6 +73,13 @@ export function useEvaluation(mode?: Session['mode']) {
           next = undefined
           if (signal.aborted) return
           if (current.taskId && row.taskId !== current.taskId) throw new Failure(404)
+          const previous = snapshot.value
+          if (previous && !row.report && (previous.cursor > row.cursor ||
+              (previous.cursor === row.cursor && previous.state === 'CLAIMED' && row.state === 'QUEUED'))) {
+            row.state = previous.state
+            row.cursor = previous.cursor
+            row.events = previous.events
+          }
           snapshot.value = row
           current.taskId = row.taskId
           current.cursor = row.cursor
@@ -82,12 +89,13 @@ export function useEvaluation(mode?: Session['mode']) {
           await follow(row.taskId,row.cursor,session.value.csrf,signal,event => {
             if (signal.aborted) return
             snapshot.value!.events.push(event)
+            snapshot.value!.cursor = event.seq
             current.cursor = event.seq
             save(current)
           }, base)
           message.value = '正在核对结果'
           next = await api<Snapshot>('tasks/'+row.taskId, signal)
-          if (!next.report) throw new Failure(0)
+          if (next.taskId !== row.taskId || !next.report) throw new Failure(0)
           if (!signal.aborted) {
             snapshot.value = next
             save({key:current.key,taskId:row.taskId,cursor:next.cursor})
@@ -127,6 +135,7 @@ export function useEvaluation(mode?: Session['mode']) {
     } catch {
       intent.value=undefined
       busy.value=false
+      confirmed.value=false
       secret.value=''
       message.value='请允许会话存储后重试，本次未发送。'
       return
@@ -141,12 +150,20 @@ export function useEvaluation(mode?: Session['mode']) {
       row=await request
     } catch (e) {
       if (signal.aborted) return
+      if (e instanceof CapacityRejected) {
+        reset()
+        message.value='执行和等待名额已满，本次未受理、未发送。请稍后重新输入密钥并确认。'
+        return
+      }
       if (e instanceof Failure && [400,401,403,409].includes(e.status)) {
         reset()
         message.value=apiError[e.status]!
         return
       }
       message.value='受理未确认，正在按原编号查询'
+    } finally {
+      secret.value=''
+      confirmed.value=false
     }
     if (!signal.aborted) await observe(row)
   }

@@ -46,6 +46,11 @@ it('仅允许本机同源和固定测评路径，隔离模式、Cookie 及来源
       expect((await fetch(url+'?bad',options)).status).toBe(404)
       expect((await fetch(url,{...options,headers:{origin,forwarded:'bad'}})).status).toBe(403)
     }
+    live.removeAllListeners('request')
+    live.on('request',(_req,res)=>res.writeHead(429,{'Content-Type':'application/json'}).end('{"code":"TASK_CAPACITY"}'))
+    const rejected=await fetch(origin+'/__rl/live/api/evaluation/tasks',{method:'POST',headers:{origin}})
+    expect(rejected.status).toBe(429)
+    expect(await rejected.json()).toEqual({code:'TASK_CAPACITY'})
     demo.close()
     demo.closeAllConnections()
     expect((await fetch(base+'session')).status).toBe(502)

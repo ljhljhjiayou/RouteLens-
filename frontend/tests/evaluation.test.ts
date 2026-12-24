@@ -3,7 +3,7 @@ import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import { createMemoryHistory } from 'vue-router'
 import { createAppRouter } from '../src/router'
 import App from '../src/App.vue'
-import { describe, explain, follow, ms, stages, Failure } from '../src/evaluation'
+import { describe, explain, phase, follow, ms, stages, Failure } from '../src/evaluation'
 
 enableAutoUnmount(afterEach)
 afterEach(() => { sessionStorage.clear(); vi.unstubAllGlobals() })
@@ -168,4 +168,90 @@ it('状态与单位',()=>{
   expect(explain('NO_USAGE')).toBe('未提供可用用量')
   expect(explain('CONFLICT')).toBe('用量冲突')
   expect(ms(null)).toBe('—')
+})
+
+it.each([['{"code":"TASK_CAPACITY"}',429,true],['{}',429,false],['{',429,false],
+  ['{"code":"TASK_CAPACITY"}',503,false]] as const)('提交回执 %s %i',async(body,status,full)=>{
+  const request=vi.fn().mockResolvedValueOnce(Response.json(session))
+    .mockResolvedValueOnce(new Response(body,{status})).mockResolvedValueOnce(new Response(null,{status:404}))
+  vi.stubGlobal('fetch',request)
+  const {view}=await page()
+  expect(view.text()).toContain('自动执行')
+  const inputs=view.findAll('input')
+  for (const [i,v] of ['https://a.example','model','fake-key',true].entries()) await inputs[i]!.setValue(v)
+  await view.get('form').trigger('submit')
+  await flushPromises()
+  expect(sessionStorage.length).toBe(full ? 0 : 1)
+  expect(JSON.stringify(sessionStorage)).not.toContain('fake-key')
+  expect(request).toHaveBeenCalledTimes(full ? 2 : 3)
+  if (full) {
+    expect(view.text()).toContain('未受理、未发送')
+    expect(view.findAll('input').map(x=>(x.element as HTMLInputElement).value).slice(0,3))
+      .toEqual(['https://a.example','model',''])
+    expect(view.get('button:not(.secondary)').attributes('disabled')).toBeDefined()
+  } else expect(request.mock.calls[2]![0]).toContain('submission')
+})
+
+it('排队、断线和旧快照不会覆盖已确认阶段',async()=>{
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout']})
+  try {
+    const waiting={taskId,cursor:1,state:'QUEUED',events:[{seq:1,kind:'accepted',elapsedNs:null}],report:null}
+    expect(phase({...waiting,state:'CLAIMED'})).toBe('已领取')
+    expect(phase({...waiting,state:'SENDING'})).toBe('准备发送')
+    expect(describe('FAILED_UNSENT','DISPATCH_TIMEOUT')).toContain('派发超时')
+    expect(describe('UNKNOWN','DISPATCH_TIMEOUT')).not.toContain('未发送')
+    expect(describe('NEED_AUTH',null)).toContain('授权时间不足')
+    sessionStorage.setItem('rl.current',JSON.stringify({key:taskId,taskId,cursor:1}))
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    const response=()=>new Response(new ReadableStream<Uint8Array>({start(c){stream=c}}))
+    const request=vi.fn().mockResolvedValueOnce(Response.json(session)).mockResolvedValueOnce(Response.json(waiting))
+      .mockResolvedValueOnce(Response.json({token:'once'})).mockImplementationOnce(response)
+      .mockResolvedValueOnce(Response.json(waiting)).mockResolvedValueOnce(Response.json({token:'again'}))
+      .mockImplementationOnce(response).mockResolvedValueOnce(Response.json(row))
+    vi.stubGlobal('fetch',request)
+    const {view}=await page()
+    expect(view.text()).toContain('等待执行')
+    await view.get('.switcher button').trigger('click')
+    await view.get('.switcher button').trigger('click')
+    const push=async(seq:number,kind:string)=>{
+      stream.enqueue(new TextEncoder().encode('id:'+seq+'\nevent:'+kind+'\ndata:{}\n\n'))
+      await flushPromises()
+    }
+    await push(2,'sending')
+    expect(view.text()).toContain('准备发送')
+    await push(3,'first_byte')
+    stream.close()
+    await flushPromises()
+    expect(view.text()).toContain('连接中断')
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(view.text()).toContain('已收到首字节')
+    expect(request.mock.calls[6]![1].headers['Last-Event-ID']).toBe('3')
+    await push(3,'first_byte')
+    await push(4,'first_text')
+    expect(view.text()).toContain('已收到首段有效文本')
+    await push(5,'terminal')
+    expect(view.text()).toContain('测评成功')
+    expect(request.mock.calls.some(c=>c[0].endsWith('/tasks'))).toBe(false)
+  } finally { vi.useRealTimers() }
+})
+
+it.each(['snapshot','subscription'])('%s 限流只读恢复，上游 429 保留已用次数',async source=>{
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout']})
+  try {
+    sessionStorage.setItem('rl.current',JSON.stringify({key:taskId,taskId,cursor:1}))
+    const request=vi.fn().mockResolvedValueOnce(Response.json(session))
+    if (source==='subscription') request.mockResolvedValueOnce(Response.json({...row,state:'QUEUED',report:null}))
+    request.mockResolvedValueOnce(Response.json({code:'TASK_CAPACITY'},{status:429}))
+      .mockResolvedValueOnce(Response.json({...row,state:'FAILED_RECEIVED',report:{...row.report,reason:'LIMITED',httpStatus:429}}))
+    vi.stubGlobal('fetch',request)
+    const {view}=await page()
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(view.text()).toContain('上游限流')
+    expect(view.text()).toContain('HTTP 429')
+    expect(view.text()).not.toContain('未发送')
+    expect(sessionStorage.getItem('rl.current')).toContain(taskId)
+    expect(request.mock.calls.some(c=>c[0].endsWith('/tasks'))).toBe(false)
+  } finally { vi.useRealTimers() }
 })

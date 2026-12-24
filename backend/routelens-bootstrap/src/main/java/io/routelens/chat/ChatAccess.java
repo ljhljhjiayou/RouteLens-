@@ -25,7 +25,7 @@ public final class ChatAccess implements AutoCloseable {
             .setMaxHeaderCount(64).setMaxLineLength(8192).build();
     private final ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(2,
             Thread.ofPlatform().daemon().name("chat-timer-",0).factory());
-    private final Grants grants = new Grants(timer);
+    private final Grants grants;
     private final PublicDns dns;
     private final SSLSocketFactory tls;
     private final Duration limit;
@@ -41,12 +41,21 @@ public final class ChatAccess implements AutoCloseable {
 
     ChatAccess(PublicDns dns, SSLSocketFactory tls, Duration limit,
                java.util.function.Function<java.util.function.Consumer<Measurement>,ObservationSession> sessions) {
+        this(dns,tls,limit,sessions,null);
+    }
+
+    ChatAccess(PublicDns dns, SSLSocketFactory tls, Duration limit,
+               java.util.function.Function<java.util.function.Consumer<Measurement>,ObservationSession> sessions,
+               Grants grants) {
+        this.grants = grants == null ? new Grants(timer) : grants;
         this.sessions = sessions;
         this.dns = dns;
         this.tls = tls;
         this.limit = limit;
         timer.setRemoveOnCancelPolicy(true);
     }
+
+    public long budgetNanos() { return limit.toNanos(); }
 
     /** Takes ownership of the secret buffer, including on validation failure. */
     public UUID register(Scope scope, char[] key) { return grants.register(scope, key); }
@@ -79,6 +88,7 @@ public final class ChatAccess implements AutoCloseable {
         ScheduledFuture<?> alarm = null;
         ChatResult result;
         try {
+            if (budget < limit.toNanos()) return new ChatResult(UNSENT, NEED_AUTH, null, null);
             alarm = timer.schedule(() -> lease.stop(TIMEOUT), budget, TimeUnit.NANOSECONDS);
             result = exchange(request, lease, start, budget, meter);
         } catch (RejectedExecutionException closed) {

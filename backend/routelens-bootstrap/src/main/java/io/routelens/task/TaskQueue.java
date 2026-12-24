@@ -3,6 +3,8 @@ package io.routelens.task;
 import java.time.Duration;
 import java.util.Map;
 import java.util.function.Predicate;
+import org.apache.rocketmq.client.apis.message.MessageView;
+import java.util.function.Consumer;
 import java.nio.charset.StandardCharsets;
 import org.apache.rocketmq.client.apis.*;
 import org.apache.rocketmq.client.apis.consumer.*;
@@ -40,17 +42,40 @@ final class TaskQueue implements AutoCloseable, TaskOutbox.Sender {
         return true;
     }
 
+    interface Delivery {
+        boolean process(Predicate<String> execute);
+        void ack() throws Exception;
+    }
+
+    Delivery pull() throws Exception {
+        return pull(Duration.ofSeconds(60));
+    }
+
+    Delivery pull(Duration invisibility) throws Exception {
+        return pull(invisibility,item -> {});
+    }
+
+    private Delivery pull(Duration invisibility, Consumer<MessageView> inspect) throws Exception {
+        var batch = consumer.receive(1,invisibility);
+        if (batch.isEmpty()) return null;
+        var item = batch.getFirst();
+        inspect.accept(item);
+        return new Delivery() {
+            public boolean process(Predicate<String> execute) {
+                var buf = item.getBody();
+                return handle(buf.remaining()==38 ? StandardCharsets.US_ASCII.decode(buf).toString() : "",execute);
+            }
+            public void ack() throws Exception { consumer.ack(item); }
+        };
+    }
+
     void receive(Predicate<String> execute) throws Exception {
         receive(execute, item -> {});
     }
 
-    void receive(Predicate<String> execute, java.util.function.Consumer<org.apache.rocketmq.client.apis.message.MessageView> inspect) throws Exception {
-        for (var item : consumer.receive(1,Duration.ofSeconds(60))) {
-            inspect.accept(item);
-            var buf = item.getBody();
-            String body = buf.remaining() == 38 ? StandardCharsets.US_ASCII.decode(buf).toString() : "";
-            if (handle(body,execute)) consumer.ack(item);
-        }
+    void receive(Predicate<String> execute, Consumer<MessageView> inspect) throws Exception {
+        var delivery=pull(Duration.ofSeconds(60),inspect);
+        if (delivery!=null && delivery.process(execute)) delivery.ack();
     }
 
     @Override public void close() throws java.io.IOException {

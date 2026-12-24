@@ -195,9 +195,54 @@ class TaskDatabaseTest {
         assertArrayEquals(new char[buffer.length],buffer);
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM evaluation_task WHERE idempotency_key=?",
                 Integer.class,plan.key().toString()));
+        assertTrue(tasks.capacity.all().isEmpty());
         reset(chat);
         when(chat.register(any(),any())).thenReturn(UUID.randomUUID());
         assertEquals(1,count("outbox",submit()));
+    }
+
+    @Test void lastPlace() throws Exception {
+        for (int i=0;i<5;i++) stream(1);
+        var gate = new CyclicBarrier(2);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Callable<String> job=()->{ gate.await(); return submit(); };
+            var a=pool.submit(job);
+            var b=pool.submit(job);
+            assertEquals(a.get(),b.get());
+            assertEquals(a.get(),submit());
+            assertEquals(1,count("outbox",a.get()));
+            assertEquals(0,count("attempt",a.get()));
+        }
+        assertThrows(IllegalArgumentException.class,()->tasks.submit(
+                new TaskPlan(owner,plan.key(),plan.root(),"other","q"),null));
+        assertEquals("LIMIT_REACHED",tasks.query(owner,stream(0)).orElseThrow().state());
+        var rejected=new TaskPlan(owner,UUID.randomUUID(),plan.root(),"m","fixture",1,1,true);
+        var key="fixture".toCharArray();
+        assertThrows(TaskCapacity.Full.class,()->tasks.submit(rejected,key));
+        assertArrayEquals(new char[key.length],key);
+        assertTrue(tasks.submission(owner,rejected.key()).isEmpty());
+        verify(chat,times(6)).register(any(),any());
+        assertEquals(4,tasks.capacity.stats().waiting());
+        tasks.clear();
+        assertTrue(tasks.capacity.all().isEmpty());
+        assertNotNull(tasks.submit(rejected,"fixture".toCharArray()));
+    }
+
+    @Test void admissionTimeout() throws Exception {
+        var entered=new CountDownLatch(1);
+        var done=new CountDownLatch(1);
+        when(chat.register(any(),any())).thenAnswer(call -> {
+            entered.countDown();
+            done.await(6,TimeUnit.SECONDS);
+            return UUID.randomUUID();
+        });
+        try (var executor=Executors.newVirtualThreadPerTaskExecutor()) {
+            var first=executor.submit(() -> submit());
+            assertTrue(entered.await(3,TimeUnit.SECONDS));
+            try { assertThrows(IllegalStateException.class,this::submit); }
+            finally { done.countDown(); }
+            assertEquals(first.get(),submit());
+        }
     }
 
     @Test void concurrent() throws Exception {
@@ -234,6 +279,86 @@ class TaskDatabaseTest {
 
     String event(String id) {
         return db.queryForObject("SELECT state FROM evaluation_outbox WHERE task_id=?",String.class,id);
+    }
+
+    @Test void lateReceiptAndExpiry() {
+        var id=stream(1);
+        var worker=new TaskWorker(tasks);
+        var outbox=new TaskOutbox(tasks,bytes -> {
+            clock.set(TaskCapacity.DISPATCH);
+            worker.reconcile();
+        });
+        outbox.publish(id.toString());
+        assertEquals("CLOSED",event(id.toString()));
+        assertTrue(worker.consume(id.toString()));
+        var snap=tasks.snapshot(owner,id).orElseThrow();
+        assertEquals("FAILED_UNSENT",snap.state());
+        assertEquals("DISPATCH_TIMEOUT",snap.report().reason());
+        assertEquals("DISPATCH_TIMEOUT",snap.report().measurement().characterReason());
+        assertEquals(0,count("attempt",id.toString()));
+        assertTrue(tasks.capacity.all().isEmpty());
+        assertTrue(tasks.capacity.waitNanos(id.toString()).isEmpty());
+        verify(chat,never()).execute(any(),any(),any());
+    }
+
+    @Test void promotionCannotRenew() {
+        var worker=new TaskWorker(tasks);
+        var first=stream(1);
+        var second=stream(1);
+        var waiting=stream(1);
+        clock.set(TimeUnit.MINUTES.toNanos(5));
+        tasks.release(tasks.capacity.get(first.toString()));
+        assertFalse(tasks.capacity.ready(tasks.capacity.get(waiting.toString())));
+        worker.reconcile();
+        for (var id:List.of(first,second,waiting)) {
+            assertEquals("NEED_AUTH",tasks.query(owner,id).orElseThrow().state());
+            assertEquals(0,count("attempt",id.toString()));
+        }
+        assertTrue(tasks.capacity.all().isEmpty());
+    }
+
+    @Test void waitingPromotionAndAuth() {
+        var first=stream(1);
+        stream(1);
+        var third=stream(1);
+        var worker=new TaskWorker(tasks);
+        var attempts=new ArrayList<String>();
+        var box=new TaskOutbox(tasks,b -> attempts.add(new String(b)));
+        box.publish(third.toString());
+        assertTrue(attempts.isEmpty());
+        assertFalse(worker.consume(third.toString()));
+        clock.set(TaskCapacity.DISPATCH+1);
+        worker.reconcile();
+        assertEquals("FAILED_UNSENT",tasks.query(owner,first).orElseThrow().state());
+        box.publish(third.toString());
+        assertEquals(List.of(third+":1"),attempts);
+        clock.set(TimeUnit.MINUTES.toNanos(5));
+        worker.reconcile();
+        assertEquals("NEED_AUTH",tasks.query(owner,third).orElseThrow().state());
+        assertTrue(tasks.capacity.all().isEmpty());
+    }
+
+    @Test void dispatchRecovery() {
+        var id=submit();
+        tasks.onCommit(()->{ throw new IllegalStateException(); });
+        var other=stream(1);
+        var worker=new TaskWorker(tasks);
+        when(chat.execute(any(),any())).thenReturn(new ChatResult(ChatResult.State.RECEIVED,ChatResult.Reason.OK,200,null));
+        new TaskOutbox(tasks,b -> {throw new java.io.IOException();}).publish(id);
+        assertEquals("PENDING",event(id));
+        due(id);
+        clock.set(TaskCapacity.DISPATCH-1);
+        new TaskOutbox(tasks,b -> {
+            assertTrue(worker.consume(id));
+            throw new java.io.IOException();
+        }).publish(id);
+        assertTrue(worker.consume(id));
+        assertEquals("CLOSED",event(id));
+        verify(chat).execute(any(),any());
+        assertEquals(TaskCapacity.DISPATCH-1,tasks.capacity.waitNanos(id).orElseThrow());
+        clock.incrementAndGet();
+        worker.reconcile();
+        assertEquals("DISPATCH_TIMEOUT",tasks.query(owner,other).orElseThrow().reason());
     }
 
     @Test void leases() {
@@ -290,6 +415,7 @@ class TaskDatabaseTest {
             var first = pool.submit(() -> worker.consume(id));
             assertTrue(entered.await(5,TimeUnit.SECONDS));
             try {
+                clock.set(TaskCapacity.DISPATCH);
                 assertFalse(worker.consume(id));
                 assertFalse(new TaskWorker(tasks).consume(id));
                 worker.reconcile();
@@ -339,7 +465,9 @@ class TaskDatabaseTest {
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.CsvSource({"RECEIVED,FORBIDDEN,FAILED_RECEIVED,1,0",
-            "UNSENT,TARGET,FAILED_UNSENT,0,0","UNKNOWN,TIMEOUT,UNKNOWN,0,1"})
+            "UNSENT,TARGET,FAILED_UNSENT,0,0","UNKNOWN,TIMEOUT,UNKNOWN,0,1",
+            "UNSENT,TLS,FAILED_UNSENT,0,0","RECEIVED,LIMITED,FAILED_RECEIVED,1,0",
+            "UNKNOWN,INCOMPLETE_STREAM,UNKNOWN,0,1","UNSENT,NEED_AUTH,NEED_AUTH,0,0"})
     void result(ChatResult.State state,ChatResult.Reason reason,String expected,int used,int held) {
         var worker = new TaskWorker(tasks);
         var id = submit();
@@ -347,6 +475,7 @@ class TaskDatabaseTest {
         new TaskOutbox(tasks,bytes -> assertTrue(worker.consume(id))).publish(id);
         assertEquals("CLOSED",event(id));
         var view = tasks.query(owner,UUID.fromString(id)).orElseThrow();
+        assertTrue(tasks.capacity.all().isEmpty());
         assertEquals(expected,view.state());
         assertEquals(used,view.used());
         assertEquals(held,view.occupied());
@@ -361,17 +490,25 @@ class TaskDatabaseTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
     void transactionFaults(boolean streaming) throws Exception {
-        for (int failAt : List.of(2,3)) {
+        for (int failAt : List.of(2,3,1,-1,-2,-3)) {
             var connectionCount = new java.util.concurrent.atomic.AtomicInteger();
             var dispatches = new java.util.concurrent.atomic.AtomicInteger();
             var target = new java.util.concurrent.atomic.AtomicReference<String>();
             var data = new org.springframework.jdbc.datasource.DelegatingDataSource(pool) {
                 @Override public java.sql.Connection getConnection() throws java.sql.SQLException {
+                    if (failAt==-3 && connectionCount.compareAndSet(1,10))
+                        throw new java.sql.SQLException("verification unavailable");
                     var delegate = super.getConnection();
                     return (java.sql.Connection) java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
                         new Class<?>[]{java.sql.Connection.class}, (proxy, method, args) -> {
-                            if ("commit".equals(method.getName()) && connectionCount.incrementAndGet() == failAt) {
-                                if (failAt == 2) delegate.commit();
+                            if (target.get()!=null && "commit".equals(method.getName()) && connectionCount.incrementAndGet() == (failAt<0 ? 1 : failAt)) {
+                                if (failAt==1 || failAt==2) delegate.commit();
+                                else if (failAt==-1) delegate.rollback();
+                                else if (failAt==-2) {
+                                    delegate.commit();
+                                    db.update("UPDATE evaluation_attempt SET execution_token=? WHERE task_id=?",
+                                            UUID.randomUUID().toString(),target.get());
+                                } else if (failAt==-3) delegate.commit();
                                 else {
                                     delegate.rollback();
                                     assertEquals("SENDING",db.queryForObject(
@@ -400,6 +537,26 @@ class TaskDatabaseTest {
             var result = new ChatResult(ChatResult.State.RECEIVED,ChatResult.Reason.OK,200,null);
             when(chat.execute(any(),any())).thenReturn(result);
             when(chat.execute(any(),any(),any())).thenReturn(result);
+            if (failAt<0 || failAt==1) {
+                if (failAt==-3) assertThrows(RuntimeException.class,()->worker.consume(task));
+                if (failAt==-2 || failAt==-1) {
+                    assertFalse(worker.consume(task));
+                    assertEquals(1,injected.capacity.stats().executing());
+                }
+                if (failAt<=-2) {
+                    worker.reconcile();
+                    assertEquals("NEED_AUTH",tasks.query(owner,actual).orElseThrow().state());
+                    assertEquals(0,dispatches.get());
+                } else {
+                    assertTrue(worker.consume(task));
+                    assertEquals(1,dispatches.get());
+                }
+                assertEquals(1,count("attempt",task));
+                assertTrue(injected.running.isEmpty());
+                assertTrue(injected.capacity.all().isEmpty());
+                clearInvocations(chat);
+                continue;
+            }
             if (failAt == 2) {
                 assertThrows(RuntimeException.class, () -> worker.consume(task));
                 verify(chat,never()).execute(any(),any());
@@ -418,6 +575,146 @@ class TaskDatabaseTest {
             if (failAt == 3) assertEquals(4,connectionCount.get());
         }
     }
+    @Test @Timeout(50)
+    void brokerRedelivery() throws Exception {
+        var id=submit();
+        when(chat.execute(any(),any())).thenReturn(new ChatResult(ChatResult.State.RECEIVED,ChatResult.Reason.OK,200,null));
+        try (var queue=new TaskQueue(Integer.parseInt(System.getenv("RL_TASK_MQ_PORT")))) {
+            new TaskOutbox(tasks,queue).publish(id);
+            int hits=0;
+            var worker=new TaskWorker(tasks);
+            while (hits<2) {
+                var item=queue.pull(java.time.Duration.ofSeconds(10));
+                if (item==null) continue;
+                if (!item.process(id::equals)) { item.ack(); continue; }
+                assertTrue(worker.consume(id));
+                assertEquals(1,tasks.query(owner,UUID.fromString(id)).orElseThrow().used());
+                if (++hits==2) item.ack();
+            }
+            assertEquals(1,count("attempt",id));
+            verify(chat).execute(any(),any());
+        }
+    }
+
+    @Test void expiredDuringClaim() {
+        var ticks=new AtomicLong();
+        var access=mock(ChatAccess.class);
+        when(access.budgetNanos()).thenReturn(TimeUnit.SECONDS.toNanos(30));
+        when(access.register(any(),any())).thenReturn(UUID.randomUUID());
+        var local=new EvaluationTasks(pool,access,ticks::get);
+        var id=local.submit(plan,"fixture".toCharArray());
+        // 领取提交后推进时钟，使下一次发送意图复核失权。
+        var slot=local.capacity.get(id.toString());
+        assertTrue(local.capacity.ready(slot));
+        var commit=new org.springframework.transaction.TransactionExecutionListener() {
+            @Override public void afterCommit(org.springframework.transaction.TransactionExecution tx,Throwable failure) {
+                ticks.set(TimeUnit.SECONDS.toNanos(270)+1);
+            }
+        };
+        ((org.springframework.transaction.ConfigurableTransactionManager)local.tx.getTransactionManager()).addListener(commit);
+        assertTrue(new TaskWorker(local).consume(id.toString()));
+        assertEquals("NEED_AUTH",local.query(owner,id).orElseThrow().state());
+        assertEquals("RELEASED",db.queryForObject("SELECT quota FROM evaluation_attempt WHERE task_id=?",String.class,id.toString()));
+        assertTrue(local.capacity.all().isEmpty());
+        verify(access,never()).execute(any(),any());
+    }
+
+    @Test void ackBackpressure() throws Exception {
+        var channel=mock(TaskQueue.class);
+        var incoming=new LinkedBlockingQueue<TaskQueue.Delivery>();
+        var resume=new CountDownLatch(1);
+        var confirms=new java.util.concurrent.atomic.AtomicInteger();
+        var calls=new java.util.concurrent.atomic.AtomicInteger();
+        var badThread=new java.util.concurrent.atomic.AtomicBoolean();
+        when(channel.pull()).thenAnswer(call -> incoming.poll(100,TimeUnit.MILLISECONDS));
+        doAnswer(call -> {
+            String body=new String((byte[])call.getArgument(0),java.nio.charset.StandardCharsets.US_ASCII);
+            incoming.add(new TaskQueue.Delivery() {
+                public boolean process(java.util.function.Predicate<String> run) {
+                    return TaskQueue.handle(body,run);
+                }
+                public void ack() throws Exception {
+                    if (!Thread.currentThread().isVirtual()) badThread.set(true);
+                    int n=confirms.incrementAndGet();
+                    if (!resume.await(12,TimeUnit.SECONDS)) throw new java.io.IOException();
+                    if (n==1) throw new java.io.IOException();
+                }
+            });
+            return null;
+        }).when(channel).send(any());
+        when(chat.execute(any(),any())).thenAnswer(call->{
+            if (!Thread.currentThread().isVirtual()) badThread.set(true);
+            calls.incrementAndGet();
+            return new ChatResult(ChatResult.State.RECEIVED,ChatResult.Reason.OK,200,null);
+        });
+        try (var runtime=new TaskRuntime(tasks,channel)) {
+            try {
+                for (int i=0;i<9;i++) {
+                    tasks.submit(new TaskPlan("guest:"+i,UUID.randomUUID(),"https://a"+i+".example","m","q"),
+                            "fixture".toCharArray());
+                    if (i==3 || i==7) {
+                        int n=i+1;
+                        ConcurrencyLoadTest.until(()->runtime.stats().pendingAck()==n,6);
+                        assertEquals(n,calls.get());
+                        assertEquals(0,tasks.capacity.stats().executing());
+                    }
+                }
+                ConcurrencyLoadTest.until(()->!incoming.isEmpty(),3);
+                assertEquals(8,runtime.stats().outstanding());
+                assertEquals(8,calls.get());
+                assertEquals(0,runtime.stats().processing());
+            } finally { resume.countDown(); }
+            ConcurrencyLoadTest.until(()->calls.get()==9 && runtime.stats().outstanding()==0,5);
+            assertFalse(badThread.get());
+            assertEquals(9,confirms.get());
+        }
+    }
+
+    @Test void shutdownAndRecovery() throws Exception {
+        var channel=mock(TaskQueue.class);
+        var pull=new CountDownLatch(1);
+        when(channel.pull()).thenAnswer(c->{pull.countDown();Thread.sleep(5000);return null;});
+        var runtime=new TaskRuntime(tasks,channel);
+        assertTrue(pull.await(3,TimeUnit.SECONDS));
+        var first=stream(1);
+        var second=stream(1);
+        var waiting=stream(1);
+        var worker=new TaskWorker(tasks);
+        tasks.tx.executeWithoutResult(s->{
+            assertTrue(worker.claim(first.toString(),"first"));
+            assertTrue(worker.claim(second.toString(),"second"));
+            worker.intent(second.toString(),"second");
+        });
+        runtime.close(1,TimeUnit.MILLISECONDS);
+        assertThrows(IllegalStateException.class,()->stream(1));
+        var restarted=new EvaluationTasks(pool,chat,clock::get);
+        new TaskWorker(restarted).reconcile();
+        for (var id:List.of(first,second,waiting)) {
+            assertEquals(id==second?"UNKNOWN":"NEED_AUTH",tasks.query(owner,id).orElseThrow().state());
+            assertTrue(new TaskWorker(restarted).consume(id.toString()));
+        }
+        assertEquals(1,tasks.query(owner,second).orElseThrow().occupied());
+        assertTrue(tasks.capacity.all().isEmpty());
+        verify(chat,never()).execute(any(),any(),any());
+    }
+
+    @Test void separateTiming() {
+        var measure=new Measurement(1,100L,800L,900L,1600L,0,0,0,10.0,
+                null,null,null,false,false,null,"NO_USAGE",null);
+        when(chat.execute(any(),any(),any())).thenReturn(new ChatResult(ChatResult.State.RECEIVED,
+                ChatResult.Reason.OK,200,null,measure));
+        var worker=new TaskWorker(tasks);
+        for (long delay:List.of(0L,1_000_000_000L)) {
+            var id=stream(1);
+            clock.addAndGet(delay);
+            assertTrue(worker.consume(id.toString()));
+            assertTrue(worker.consume(id.toString()));
+            assertEquals(delay,tasks.capacity.waitNanos(id.toString()).orElseThrow());
+            assertEquals(measure,tasks.query(owner,id).orElseThrow().measurement());
+        }
+        assertEquals(2,tasks.capacity.stats().samples());
+    }
+
     @Test void automaticDispatch() throws Exception {
         when(chat.execute(any(),any())).thenReturn(new ChatResult(ChatResult.State.RECEIVED, ChatResult.Reason.OK,200,null));
         try (var runtime = new TaskRuntime(tasks, Integer.parseInt(System.getenv("RL_TASK_MQ_PORT")))) {

@@ -2,7 +2,7 @@
 import { computed, ref, watch, nextTick } from 'vue'
 import PlanEditor from '../PlanEditor.vue'
 import { useEvaluation } from '../useEvaluation'
-import { describe, explain, ms } from '../evaluation'
+import { describe, explain, ms, phase } from '../evaluation'
 import '../styles/evaluation.css'
 
 const props = defineProps<{ mode?: 'live' | 'demo' }>()
@@ -73,6 +73,7 @@ function again() { touched.value={}; reset() }
             <p>{{ session.prompt }}</p>
             <b>最多 1 次请求 · 不自动重试</b>
           </div>
+          <p v-if="!demo">任务可能排队。受理后，授权时间充足时会自动执行，可能产生费用。关闭页面不会取消任务。授权时间不足时不会发送。</p>
           <label class="consent">
             <input v-model="confirmed" type="checkbox" :disabled="invalid" />
             {{ demo ? '已核对场景与固定提示词' : '我有权使用此线路，已核对计划并同意可能产生的费用，实际扣费以上游账单为准。' }}
@@ -83,6 +84,7 @@ function again() { touched.value={}; reset() }
         <section v-else class="panel">
           <h2>执行进度</h2>
           <p class="mono">{{ intent.taskId || '等待受理回执' }}</p>
+          <strong v-if="snapshot && !report">{{ phase(snapshot) }}</strong>
           <ol aria-live="polite">
             <li v-for="event in snapshot?.events" :key="event.seq">
               {{ phases[event.kind] }} <b>{{ ms(event.elapsedNs) }}</b>
@@ -97,7 +99,8 @@ function again() { touched.value={}; reset() }
       <section v-if="report && metrics && snapshot" class="panel results">
         <small>单次报告　/　样本量 1</small>
         <h2 ref="heading" tabindex="-1" :class="{warn:snapshot.state!=='SUCCEEDED'}">{{ describe(snapshot.state,report.reason) }}</h2>
-        <p v-if="report.reason !== 'OK'">{{ explain(report.reason) }}。{{ report.occupied ? '仅保留部分证据，请核对上游记录，避免重复请求。' : '请核对线路配置与上游状态。' }}</p>
+        <p v-if="snapshot.state === 'NEED_AUTH' || (snapshot.state === 'FAILED_UNSENT' && report.reason === 'DISPATCH_TIMEOUT')">如需再次测评，请重新授权并确认。</p>
+        <p v-else-if="report.reason !== 'OK'">{{ explain(report.reason) }}。{{ report.occupied ? '仅保留部分证据，请核对上游记录，避免重复请求。' : '请核对线路配置与上游状态。' }}</p>
         <p>{{ new Date(report.created).toLocaleString() }}　HTTP {{ report.httpStatus ?? '—' }}</p>
         <dl class="times">
           <div><dt>首字节 TTFB</dt><dd>{{ ms(metrics.firstByteNs) }}</dd></div>

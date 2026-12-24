@@ -17,22 +17,29 @@ final class TaskOutbox {
     }
 
     void pump() {
-        var ids = db.queryForList("""
-                SELECT task_id FROM evaluation_outbox WHERE state IN ('PENDING','PUBLISHING','SENT')
-                  AND event_version=1 AND due_at<=NOW(6) ORDER BY due_at LIMIT 10
-                """, String.class);
-        ids.forEach(this::publish);
+        // 只对持有执行名额的任务按主键条件更新，等待记录不参与截断。
+        for (var slot : tasks.capacity.all()) {
+            if (!slot.prepared) continue;
+            try { publish(slot); }
+            finally {
+                slot.prepared=false;
+                slot.scheduled.set(false);
+            }
+        }
     }
 
-    void publish(String id) {
-        if (tasks.context(id) == null) return;
+    void publish(String id) { publish(tasks.capacity.get(id)); }
+
+    private void publish(TaskCapacity.Slot slot) {
+        if (!tasks.capacity.ready(slot)) return;
+        String id=slot.id;
         String token = UUID.randomUUID().toString();
         int changed = db.update("""
                 UPDATE evaluation_outbox SET state='PUBLISHING', lease_token=?, sends=sends+1,
                   due_at=TIMESTAMPADD(SECOND,15,NOW(6))
                 WHERE task_id=? AND event_version=1 AND state IN ('PENDING','PUBLISHING','SENT') AND due_at<=NOW(6)
                 """,token,id);
-        if (changed != 1 || tasks.context(id) == null) return;
+        if (changed != 1 || !tasks.capacity.ready(slot)) return;
         boolean sent;
         try {
             sender.send((id + ":1").getBytes(US_ASCII));

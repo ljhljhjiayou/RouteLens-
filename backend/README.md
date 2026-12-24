@@ -143,3 +143,17 @@ mvn -f backend/pom.xml clean verify
 ```
 
 确认 TaskDatabaseTest 及 ChatAccessTest 的 queuedCall、reportFlow、streamFlow、nativeFailure 实际执行，无失败或跳过。RL_TASK_IT 只启用测试，应用运行请另开终端使用上文三个配置和 RL_TASKS_ENABLED。测试通过后用原项目名 stop。默认构建跳过需要独立环境的用例。
+
+## V0.3 单实例测评并发
+
+单次 POST `/api/evaluation/tasks` 仍须原会话、确认和幂等键。平台、所有者、任务、目标的执行上限依次为 4、2、1、2。平台、所有者、目标另可等待 16、4、8 项。目标按小写主机和有效端口合并。已受理项按最早符合条件的顺序提升，可能自动执行并产生费用。关闭页面不会取消。
+
+- HTTP 202 返回原快照，例如状态 `QUEUED`、游标 1，凭任务号查询。等待不预留请求次数。
+- 仅 HTTP 429 且正文为 `{"code":"TASK_CAPACITY"}` 表示容量不足、未受理、无任务，用户可稍后重新确认。
+- 连接中断、503 或无标记的 429 无法确认受理结果。保留原键，只读 GET `/api/evaluation/submission`，未查到也不自动重提。上游 429 是已收到的响应，计一次已用。
+
+编排在平台线程上复核请求，默认 2 线程、逻辑积压 4。仅受信进程内可调用 `runtime.dispatch.configure(1,1)` 模拟饱和，两个参数均限 1–4，缩容低于当前积压时整次拒绝。查看 `runtime.dispatch.stats()` 后用 `configure(2,4)` 恢复。被拒的编排工作由下一轮扫描补调。阻塞发布、单消息执行与确认使用虚拟线程，最多处理 4 条，含确认最多 8 条。用 `runtime.stats()` 区分处理与确认，用 `tasks.capacity.stats()` 查看业务峰值和排队统计，`waitNanos(id)` 仅保留最近 64 个领取样本。未领取、逐出或重启后为空。排队从受理确认计到领取提交，不计入线路测量。
+
+等待项不发消息。取得执行位置 90 秒仍未领取时关闭原事件，快照返回 FAILED_UNSENT / DISPATCH_TIMEOUT，无尝试。五分钟临时授权剩余不足完整调用预算（默认 30 秒）优先记 NEED_AUTH。已启动的调用沿用原截止。发送结果不明保留 UNKNOWN / HELD，只核查原任务。
+
+升级前停止入口，查 evaluation_task 的 QUEUED、CLAIMED、SENDING，核对未关闭 outbox、RESERVED 和 HELD，等待执行及 ACK 排空。正常关闭停止新派发并允许在途工作收尾 40 秒，超时撤销授权并中断。重启无法重建密钥，未发需重新授权，发送意图未决不得重放。确认旧进程退出、库版本兼容且无在途后才可按原配置恢复已核验的旧包，禁止双消费者并跑。隔离回归用 RL_TASK_IT=true 执行 ConcurrencyLoadTest（持续至少 60 秒）及 TaskDatabaseTest（含短不可见期重投）。

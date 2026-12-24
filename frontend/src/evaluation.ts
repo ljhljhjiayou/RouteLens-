@@ -16,6 +16,18 @@ export class Failure extends Error {
   constructor(readonly status: number, readonly delay = 0, readonly field?: string) { super('请求未完成') }
 }
 
+export class CapacityRejected extends Failure {}
+
+export function phase(row: Snapshot) {
+  if (row.report) return ''
+  const kinds = new Set(row.events.map(e => e.kind))
+  if (kinds.has('first_text')) return '已收到首段有效文本'
+  if (kinds.has('first_byte')) return '已收到首字节'
+  if (kinds.has('sending') || row.state === 'SENDING') return '准备发送'
+  if (row.state === 'CLAIMED') return '已领取'
+  return row.state === 'QUEUED' ? '已受理，等待执行' : '正在核对结果'
+}
+
 export async function api<T>(path: string, signal: AbortSignal, key?: string, csrf?: string, body?: string, base = ''): Promise<T> {
   const headers: Record<string,string> = { 'X-RouteLens': '1' }
   if (key) headers['Idempotency-Key'] = key
@@ -30,7 +42,9 @@ export async function api<T>(path: string, signal: AbortSignal, key?: string, cs
   body = undefined
   const response = await request
   if (!response.ok) {
-    const detail = path === 'plans/preview' ? await response.json().catch(() => null) : null
+    const capacity = path === 'tasks' && !!csrf && response.status === 429
+    const detail = capacity || path === 'plans/preview' ? await response.json().catch(() => null) : null
+    if (capacity && detail?.code === 'TASK_CAPACITY') throw new CapacityRejected(429)
     throw new Failure(response.status, Number(response.headers.get('Retry-After')) || 0, detail?.field)
   }
   return response.json()
@@ -93,7 +107,8 @@ export function describe(state: string, reason: string | null) {
   if (reason === 'EMPTY_BODY') return '空响应，结果待核实'
   if (reason === 'INCOMPLETE_STREAM') return '输出中断，结果待核实'
   if (state === 'UNKNOWN') return '结果待核实'
-  if (state === 'NEED_AUTH') return '授权已失效，未发送'
+  if (state === 'NEED_AUTH') return '授权时间不足或已失效，未发送'
+  if (state === 'FAILED_UNSENT' && reason === 'DISPATCH_TIMEOUT') return '派发超时，未发送'
   if (state === 'FAILED_UNSENT') return '请求未发送'
   if (state === 'LIMIT_REACHED') return '额度不足，未发送'
   return '请求失败'

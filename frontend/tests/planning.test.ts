@@ -163,3 +163,18 @@ it('edits immediately invalidate a completed preview and preserve the other endp
   await w.get('.pair').trigger('click')
   expect(w.find('[data-end=b]').exists()).toBe(false)
 })
+
+it('目录限流保留原测评，清除目录授权',async()=>{
+  const {a,request,prepare,query,secret}=setup()
+  sessionStorage.setItem('rl.current','tracking')
+  try {
+    await prepare()
+    request.mockResolvedValueOnce(Response.json({code:'TASK_CAPACITY'},{status:429}))
+    await query()
+    await flushPromises()
+    expect(a.text()).toContain('查询繁忙')
+    expect((secret.element as HTMLInputElement).value).toBe('')
+    expect(sessionStorage.getItem('rl.current')).toBe('tracking')
+    expect(request).toHaveBeenCalledTimes(1)
+  } finally { sessionStorage.removeItem('rl.current') }
+})

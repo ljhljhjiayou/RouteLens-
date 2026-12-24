@@ -15,6 +15,14 @@ public class PlanningLauncher {
         var stop=Path.of("target","stop-planning");
         if (Files.exists(stop)) throw new IllegalStateException("Stale stop marker");
         try (var relay=new PlanningRelay(directory,19131,19132)) {
+            if ("true".equals(System.getenv("RL_TEST_HOLD"))) {
+                relay.textDelay=100;
+                relay.postGate=()->{
+                    long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(8);
+                    while (Files.exists(Path.of("target","hold-planning")) && System.nanoTime()<end)
+                        java.util.concurrent.locks.LockSupport.parkNanos(20_000_000);
+                };
+            }
             relay.a.scenario(System.getenv().getOrDefault("RL_TEST_A","ok"));
             relay.b.scenario(System.getenv().getOrDefault("RL_TEST_B","missing"));
             try (var app=new SpringApplicationBuilder(EvaluationDemo.Server.class)

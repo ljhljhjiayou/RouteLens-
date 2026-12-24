@@ -82,7 +82,7 @@ public record ChatRequest(Scope scope, String model, String text, boolean stream
         }
     }
 
-    static void validateKey(char[] key) {
+    public static void validateKey(char[] key) {
         require(key != null && key.length > 0 && key.length <= 8192);
         for (char c : key) require(c >= 33 && c <= 126);
     }

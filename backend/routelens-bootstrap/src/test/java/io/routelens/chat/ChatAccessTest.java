@@ -53,7 +53,7 @@ class ChatAccessTest {
         var tool = Path.of(System.getProperty("java.home"),"bin","keytool");
         var process = new ProcessBuilder(tool.toString(), "-genkeypair","-alias","fixture","-keyalg","EC",
                 "-keystore",store.toString(),"-storetype","PKCS12","-storepass","fixture",
-                "-dname","CN=relay.example","-ext","SAN=dns:relay.example,dns:a.relay.example,dns:b.relay.example","-validity","1")
+                "-dname","CN=relay.example","-ext","SAN=dns:relay.example,dns:a.relay.example,dns:b.relay.example,dns:c.relay.example","-validity","1")
                 .redirectErrorStream(true).start();
         assertTrue(process.waitFor(20,TimeUnit.SECONDS));
         assertEquals(0,process.exitValue());
@@ -142,6 +142,26 @@ class ChatAccessTest {
         handlers.shutdownNow();
         assertEquals(0,second.get());
         assertTrue(hits.get() <= 1);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"30,-1","30,0","30,1","4,-1","4,0","4,1"})
+    void remainingBudget(int seconds,int delta) {
+        var clock=new AtomicLong();
+        var budget=Duration.ofSeconds(seconds);
+        long lifetime=Duration.ofMinutes(5).toNanos();
+        var grants=new Grants(clock::get,1,lifetime);
+        try (var access=new ChatAccess(new PublicDns(h -> {
+            resolutions.incrementAndGet();
+            return List.of(LOCAL);
+        },LOCAL::equals),context.getSocketFactory(),budget,sessions,grants)) {
+            var grant=access.register(scope,secret.toCharArray());
+            clock.set(lifetime-budget.toNanos()-delta);
+            var result=access.execute(grant,new ChatRequest(scope,"original","private-prompt"));
+            assertEquals(delta<0?NEED_AUTH:OK,result.reason());
+            assertEquals(delta<0?0:1,resolutions.get());
+            assertEquals(resolutions.get(),hits.get());
+        }
     }
 
     ChatResult runCall() {
