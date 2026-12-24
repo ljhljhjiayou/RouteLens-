@@ -11,7 +11,14 @@ final class TaskWorker {
     private final JdbcTemplate db;
     private final Set<String> running = ConcurrentHashMap.newKeySet();
 
+    private final RequestStrategy strategy;
+
     TaskWorker(EvaluationTasks tasks) {
+        this(tasks, new SingleModelStrategy(tasks.chat));
+    }
+
+    TaskWorker(EvaluationTasks tasks, RequestStrategy strategy) {
+        this.strategy = strategy;
         this.tasks = tasks;
         db = tasks.db;
     }
@@ -33,9 +40,7 @@ final class TaskWorker {
                 return true;
             }
             tasks.tx.executeWithoutResult(s -> intent(id,token));
-            ChatResult result = context.request().stream()
-                    ? tasks.chat.execute(context.grant(),context.request(),tasks.progress.listener(id))
-                    : tasks.chat.execute(context.grant(),context.request());
+            ChatResult result = strategy.execute(context.request(),context.grant(),tasks.progress.listener(id));
             for (int retry = 0; retry < 3; retry++) {
                 try {
                     tasks.tx.executeWithoutResult(s -> settle(id,token,result));

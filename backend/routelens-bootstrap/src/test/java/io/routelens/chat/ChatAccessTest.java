@@ -39,6 +39,8 @@ class ChatAccessTest {
     volatile boolean hang, disconnect, stream, delayed;
     static final String FIRST_TEXT = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"abc\"}}]}\n\n";
     static final String LAST_TEXT = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"12345\"},\"finish_reason\":\"stop\"}]}\n\n";
+    static final String USAGE = "data: {\"choices\":[],\"usage\":{\"completion_tokens\":13,"
+            + "\"completion_tokens_details\":{\"reasoning_tokens\":0}}}\n\n";
     static final String END = "data: [DONE]\n\n";
     HttpsServer first, other;
     Scope scope;
@@ -71,11 +73,15 @@ class ChatAccessTest {
         return server;
     }
 
+    java.util.function.Function<java.util.function.Consumer<Measurement>,ObservationSession> sessions =
+            progress -> new ObservationSession(System::nanoTime,progress);
+    volatile boolean stallAfterBody;
+
     ChatAccess access(Duration limit) {
         return new ChatAccess(new PublicDns(h -> {
             if (resolutions.incrementAndGet() > 1) throw new UnknownHostException();
             return List.of(LOCAL);
-        }, LOCAL::equals), context.getSocketFactory(),limit);
+        }, LOCAL::equals), context.getSocketFactory(),limit,progress -> sessions.apply(progress));
     }
 
     @BeforeEach void setup() throws Exception {
@@ -110,6 +116,10 @@ class ChatAccessTest {
                     } catch (InterruptedException interrupted) { return; }
                 } else x.sendResponseHeaders(status,0);
                 x.getResponseBody().write(body.getBytes(UTF_8));
+                if (stallAfterBody) {
+                    x.getResponseBody().flush();
+                    try { Thread.sleep(6000); } catch (InterruptedException ignored) { }
+                }
             }
         });
         scope = new Scope("user:1","t","https://relay.example:"+first.getAddress().getPort()+"/tenant/v1");
@@ -164,12 +174,146 @@ class ChatAccessTest {
                 new ChatRequest(scope,"original","private-prompt",true));
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"complete","broken","timeout","cancel"})
+    void splitEcho(String mode, CapturedOutput output) {
+        stream = true;
+        String[] parts = { secret.substring(0,9),secret.substring(9,21),secret.substring(21) };
+        body = FIRST_TEXT.replace("abc",parts[0]) + FIRST_TEXT.replace("abc",parts[1])
+                + LAST_TEXT.replace("12345",parts[2]) + (mode.equals("complete") ? END : "");
+        stallAfterBody = mode.equals("timeout") || mode.equals("cancel");
+        var id = client.register(scope,secret.toCharArray());
+        var audit = new ObservationSessionTest.Recorder() {
+            int texts;
+            @Override public void observe(ProtocolEvent event) {
+                super.observe(event);
+                if (event instanceof ProtocolEvent.VisibleText && ++texts == 3 && mode.equals("cancel"))
+                    client.cancel(id,scope);
+            }
+        };
+        var milestones = new ArrayList<Measurement>();
+        sessions = progress -> new ObservationSession(System::nanoTime,progress,
+                new TimingObserver(),new UsageObserver(),false,audit);
+        var r = client.execute(id,new ChatRequest(scope,"original","private-prompt",true),milestones::add);
+        assertEquals(UNSAFE,r.reason());
+        assertEquals(mode.equals("complete") ? RECEIVED : UNKNOWN,r.state());
+        assertEquals(3,audit.texts);
+        assertEquals(1,audit.events.stream().filter(ProtocolEvent.Terminal.class::isInstance).count());
+        assertNull(r.answer());
+        assertNull(r.measurement().charactersPerSecond());
+        assertEquals(1,hits.get());
+        String evidence = output.getAll()+audit.events+milestones+r;
+        for (var part : parts) assertFalse(evidence.contains(part));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"timing","usage","both-error","both-eof","extra","reversed"})
+    void observerFaults(String mode, CapturedOutput output) {
+        stream = true;
+        boolean both = mode.startsWith("both");
+        body = FIRST_TEXT+LAST_TEXT+USAGE + switch (mode) {
+            case "both-error" -> "event: error\n\n";
+            case "both-eof" -> "";
+            default -> END;
+        };
+        var audit = new ObservationSessionTest.Recorder();
+        var time = new ProtocolObserver<TimingObserver.Timing>() {
+            final TimingObserver delegate = new TimingObserver();
+            boolean failed;
+            public void observe(ProtocolEvent event) {
+                assertFalse(failed);
+                if (event instanceof ProtocolEvent.VisibleText) {
+                    failed = true;
+                    throw new IllegalStateException(secret);
+                }
+                delegate.observe(event);
+            }
+            public TimingObserver.Timing snapshot() {
+                assertFalse(failed);
+                return delegate.snapshot();
+            }
+        };
+        var usage = new ProtocolObserver<UsageObserver.Flags>() {
+            boolean terminal;
+            public void observe(ProtocolEvent event) {
+                if (both && event instanceof ProtocolEvent.Usage) throw new IllegalArgumentException(secret);
+                terminal = event instanceof ProtocolEvent.Terminal;
+            }
+            public UsageObserver.Flags snapshot() {
+                if (terminal) throw new IllegalArgumentException(secret);
+                return new UsageObserver.Flags(false,false);
+            }
+        };
+        sessions = progress -> new ObservationSession(System::nanoTime,progress,
+                both || mode.equals("timing") ? time : new TimingObserver(),
+                both || mode.equals("usage") ? usage : new UsageObserver(),mode.equals("reversed"),audit);
+        var r = streamed();
+        assertEquals(1,hits.get());
+        assertEquals(mode.equals("both-eof") ? UNKNOWN : RECEIVED,r.state());
+        assertEquals(both ? mode.equals("both-error") ? SERVER : INCOMPLETE_STREAM : OK,r.reason());
+        var m = r.measurement();
+        assertNotNull(m.firstByteNs());
+        assertEquals(13,m.completionTokens());
+        if (time.failed) {
+            assertNull(m.firstTextNs());
+            assertEquals("OBSERVER_ERROR",m.characterReason());
+            assertNull(m.charactersPerSecond());
+        } else assertEquals(8,m.characters());
+        if (both || mode.equals("timing") || mode.equals("usage")) {
+            assertEquals("OBSERVER_ERROR",m.tokenReason());
+            assertNull(m.estimatedTokensPerSecond());
+        }
+        assertEquals(1,audit.events.stream().filter(ProtocolEvent.Terminal.class::isInstance).count());
+        assertFalse(output.getAll().contains(secret));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"empty","zero","echo","echo-eof","limit","expired","usage"})
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="RL_TASK_IT",matches="true")
+    void reportFlow(String mode, CapturedOutput output) throws Exception {
+        stream = true;
+        String echoBody = FIRST_TEXT.replace("abc",secret.substring(0,10))
+                + FIRST_TEXT.replace("abc",secret.substring(10,20))
+                + LAST_TEXT.replace("12345",secret.substring(20));
+        body = switch (mode) {
+            case "empty" -> END;
+            case "zero" -> "";
+            case "echo" -> echoBody+END;
+            case "echo-eof" -> echoBody;
+            default -> FIRST_TEXT+LAST_TEXT+USAGE+END;
+        };
+        if (mode.equals("usage")) {
+            delayed = true;
+            var broken = new ProtocolObserver<UsageObserver.Flags>() {
+                boolean done;
+                public void observe(ProtocolEvent event) { done = event instanceof ProtocolEvent.Terminal; }
+                public UsageObserver.Flags snapshot() {
+                    if (done) throw new IllegalStateException(secret);
+                    return new UsageObserver.Flags(false,false);
+                }
+            };
+            sessions = progress -> new ObservationSession(System::nanoTime,progress,
+                    new TimingObserver(),broken,false);
+        }
+        io.routelens.task.StreamingFlow.verifyReport(client,scope.root(),secret,mode);
+        int expected = mode.equals("limit") || mode.equals("expired") ? 0 : 1;
+        assertEquals(expected,hits.get());
+        assertEquals(expected,resolutions.get());
+        assertFalse(output.getAll().contains(secret.substring(10,20)));
+    }
+
     @Test void streamSuccess() {
         stream=true;
-        body=FIRST_TEXT+LAST_TEXT+END;
+        body=FIRST_TEXT+LAST_TEXT+USAGE+END;
         var r=streamed();
         assertEquals(OK,r.reason());
         assertEquals("abc12345",r.answer().text());
+        assertTrue(valid.get());
+        assertEquals(1,hits.get());
+        assertEquals(8,r.measurement().characters());
+        assertEquals(13,r.answer().completionTokens());
+        assertEquals(13,r.measurement().completionTokens());
+        assertEquals(0,r.measurement().reasoningTokens());
         assertNotNull(r.measurement().firstByteNs());
     }
 
@@ -214,6 +358,10 @@ class ChatAccessTest {
         assertEquals(state,r.state());
         assertNull(r.answer());
         assertNull(r.measurement().charactersPerSecond());
+        assertNull(r.measurement().estimatedTokensPerSecond());
+        assertEquals(reason.name(),r.measurement().characterReason());
+        if (mode.equals("empty") || mode.equals("zero")) assertNull(r.measurement().firstTextNs());
+        if (mode.equals("incomplete")) assertEquals(8,r.measurement().characters());
         assertFalse(output.getAll().contains(secret));
         assertEquals(1,hits.get());
     }
@@ -225,8 +373,14 @@ class ChatAccessTest {
     void streamFlow(boolean interrupted, CapturedOutput output) throws Exception {
         stream=true;
         delayed=true;
-        body=LAST_TEXT.replace("12345","12345-SENTINEL")+(interrupted ? "" : END);
+        body=LAST_TEXT.replace("12345","12345-SENTINEL")+USAGE+(interrupted ? "" : END);
+        var audit = new ObservationSessionTest.Recorder();
+        sessions = progress -> new ObservationSession(System::nanoTime,progress,
+                new TimingObserver(),new UsageObserver(),false,audit);
         var markers=io.routelens.task.StreamingFlow.verify(client,scope.root(),secret,interrupted);
+        assertTrue(valid.get());
+        assertEquals(1,audit.events.stream().filter(ProtocolEvent.Terminal.class::isInstance).count());
+        assertEquals(1,audit.events.stream().filter(ProtocolEvent.Started.class::isInstance).count());
         assertEquals(1,hits.get());
         for (String marker:markers) assertFalse(output.getAll().contains(marker));
         assertFalse(output.getAll().contains("Exception in thread"));

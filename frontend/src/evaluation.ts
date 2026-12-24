@@ -97,6 +97,7 @@ export function describe(state: string, reason: string | null) {
 }
 
 const reasons: Record<string,string> = {
+  OBSERVER_ERROR:'本地测量异常',
   SINGLE_BATCH:'正文集中在同一批次', ZERO_INTERVAL:'首末文本间隔为零', NO_USAGE:'未提供可用用量',
   CONFLICT:'用量冲突', NON_TEXT_OR_UNKNOWN:'含非文本输出或思考用量不明', AUTHENTICATION:'密钥认证失败',
   FORBIDDEN:'无模型访问权限', LIMITED:'上游限流', SERVER:'上游服务异常', TIMEOUT:'请求超时',

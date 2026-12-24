@@ -164,5 +164,8 @@ it('状态与单位',()=>{
   expect(describe('UNKNOWN','INCOMPLETE_STREAM')).toContain('输出中断')
   expect(describe('FAILED_UNSENT','TARGET')).toContain('未发送')
   expect(explain('AUTHENTICATION')).toContain('认证失败')
+  expect(explain('OBSERVER_ERROR')).toBe('本地测量异常')
+  expect(explain('NO_USAGE')).toBe('未提供可用用量')
+  expect(explain('CONFLICT')).toBe('用量冲突')
   expect(ms(null)).toBe('—')
 })

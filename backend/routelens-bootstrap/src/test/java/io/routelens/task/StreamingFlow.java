@@ -28,6 +28,51 @@ public final class StreamingFlow {
         return builder.build();
     }
 
+    public static void verifyReport(ChatAccess chat, String root, String secret, String mode) throws Exception {
+        try (var pool = new TaskConfiguration().taskDatabase(new StandardEnvironment())) {
+            var clock = new java.util.concurrent.atomic.AtomicLong();
+            var tasks = new EvaluationTasks(pool,chat,clock::get);
+            var worker = new TaskWorker(tasks);
+            boolean zero = mode.equals("limit"), expired = mode.equals("expired");
+            var plan = new TaskPlan("guest:"+UUID.randomUUID(),UUID.randomUUID(),root,"original",
+                    "private-prompt",1,zero ? 0 : 1,true);
+            UUID task = tasks.submit(plan,secret.toCharArray());
+            String id = task.toString();
+            if (expired) clock.set(Duration.ofMinutes(6).toNanos());
+            if (!zero) {
+                assertTrue(worker.consume(id));
+                assertTrue(worker.consume(id));
+            }
+            var snap = tasks.snapshot(plan.owner(),task).orElseThrow();
+            var view = snap.report();
+            boolean held = mode.equals("zero") || mode.equals("echo-eof");
+            assertEquals(zero ? "LIMIT_REACHED" : expired ? "NEED_AUTH" : held ? "UNKNOWN"
+                    : mode.equals("usage") ? "SUCCEEDED" : "FAILED_RECEIVED",view.state());
+            assertEquals(held ? 1 : 0,view.occupied());
+            assertEquals(held || zero || expired ? 0 : 1,view.used());
+            assertEquals(1,snap.events().stream().filter(e -> e.kind().equals("terminal")).count());
+            var m = view.measurement();
+            if (zero || expired) {
+                assertNull(m.firstByteNs());
+                assertNull(m.firstTextNs());
+                assertNull(tasks.context(id));
+            } else if (mode.equals("usage")) {
+                assertEquals(13L,m.completionTokens());
+                assertEquals("OBSERVER_ERROR",m.tokenReason());
+                assertNotNull(m.charactersPerSecond());
+            } else {
+                assertEquals(mode.startsWith("echo") ? "UNSAFE" : held ? "EMPTY_BODY" : "NO_VISIBLE_TEXT",view.reason());
+                assertNull(m.charactersPerSecond());
+            }
+            assertNull(m.estimatedTokensPerSecond());
+            String evidence = snap.toString();
+            for (String table : List.of("task","attempt","progress","measurement","outbox"))
+                evidence += tasks.db.queryForList("SELECT * FROM evaluation_"+table+" WHERE task_id=?",id);
+            for (String marker : List.of(secret.substring(0,10),secret.substring(10,20),secret.substring(20),root,"private-prompt"))
+                assertFalse(evidence.contains(marker));
+        }
+    }
+
     public static List<String> verify(ChatAccess chat,String root,String secret,boolean interrupted) throws Exception {
         try (var pool=new TaskConfiguration().taskDatabase(new StandardEnvironment());
              var queue=new TaskQueue(Integer.parseInt(System.getenv("RL_TASK_MQ_PORT")));
@@ -42,6 +87,7 @@ public final class StreamingFlow {
                 var endpoint=app.getBean(ProgressEndpoint.class);
                 var plan=new TaskPlan("guest:"+UUID.randomUUID(),UUID.randomUUID(),root,"original","private-prompt",1,1,true);
                 UUID task=tasks.submit(plan,secret.toCharArray());
+                assertEquals(task,tasks.submit(plan,secret.toCharArray()));
                 String id=task.toString();
                 String url="http://127.0.0.1:"+app.getEnvironment().getProperty("local.server.port")+"/api/tasks/"+id+"/events";
                 assertTrue(endpoint.issue("guest:wrong",task).isEmpty());
@@ -114,12 +160,21 @@ public final class StreamingFlow {
                 assertEquals(interrupted ? 0 : 1,view.used());
                 var m=view.measurement();
                 assertEquals(interrupted,m.charactersPerSecond()==null);
+                assertEquals(interrupted,m.estimatedTokensPerSecond()==null);
+                assertEquals(13L,m.completionTokens());
+                assertEquals(0L,m.reasoningTokens());
+                assertEquals(17,m.characters());
+                assertEquals(interrupted ? null : m.completionTokens(),tasks.db.queryForObject(
+                        "SELECT completion_tokens FROM evaluation_attempt WHERE task_id=?",Long.class,id));
+                var snapshot=tasks.snapshot(plan.owner(),task).orElseThrow();
+                assertEquals(view,snapshot.report());
+                assertEquals(1,snapshot.events().stream().filter(e -> e.kind().equals("terminal")).count());
                 assertEquals(100,m.firstByteNs()/1e6,200);
                 assertEquals(800,m.firstTextNs()/1e6,250);
                 assertTrue(tail.body().contains(m.firstTextNs().toString()));
                 System.out.printf("Stream interrupted=%s TTFB=%.1f ms TTFT=%.1f ms%n",
                         interrupted,m.firstByteNs()/1e6,m.firstTextNs()/1e6);
-                var evidence=seen.append(tail.body());
+                var evidence=seen.append(tail.body()).append(snapshot);
                 for (String table:List.of("task","outbox","attempt","measurement","progress")) {
                     var rows=tasks.db.queryForList("SELECT * FROM evaluation_"+table+" WHERE task_id=?",id);
                     assertEquals(table.equals("progress")?5:1,rows.size());

@@ -29,12 +29,19 @@ public final class ChatAccess implements AutoCloseable {
     private final PublicDns dns;
     private final SSLSocketFactory tls;
     private final Duration limit;
+    private final java.util.function.Function<java.util.function.Consumer<Measurement>,ObservationSession> sessions;
 
     public ChatAccess() {
         this(new PublicDns(), (SSLSocketFactory) SSLSocketFactory.getDefault(), Duration.ofSeconds(30));
     }
 
     ChatAccess(PublicDns dns, SSLSocketFactory tls, Duration limit) {
+        this(dns,tls,limit,progress -> new ObservationSession(System::nanoTime,progress));
+    }
+
+    ChatAccess(PublicDns dns, SSLSocketFactory tls, Duration limit,
+               java.util.function.Function<java.util.function.Consumer<Measurement>,ObservationSession> sessions) {
+        this.sessions = sessions;
         this.dns = dns;
         this.tls = tls;
         this.limit = limit;
@@ -51,11 +58,10 @@ public final class ChatAccess implements AutoCloseable {
 
     public ChatResult execute(UUID id, ChatRequest request, java.util.function.Consumer<Measurement> progress) {
         long started = System.nanoTime();
-        var meter = request != null && request.stream() ? new StreamMeter(System::nanoTime,progress) : null;
+        var meter = request != null && request.stream() ? sessions.apply(progress) : null;
         ChatResult result = attempt(id, request, meter);
         if (meter != null) {
-            var summary = result.state() == UNSENT ? Measurement.missing(result.reason().name())
-                    : meter.snapshot(result.reason().name());
+            var summary = meter.finish(result);
             result = new ChatResult(result.state(),result.reason(),result.status(),result.answer(),summary);
         }
         LOG.debug("chat state={} reason={} status={} elapsedMs={}", result.state(), result.reason(),
@@ -63,7 +69,7 @@ public final class ChatAccess implements AutoCloseable {
         return result;
     }
 
-    private ChatResult attempt(UUID id, ChatRequest request, StreamMeter meter) {
+    private ChatResult attempt(UUID id, ChatRequest request, ObservationSession meter) {
         if (request == null) return new ChatResult(UNSENT, INVALID, null, null);
         var lease = grants.claim(id, request.scope());
         if (lease == null) return new ChatResult(UNSENT, NEED_AUTH, null, null);
@@ -81,14 +87,17 @@ public final class ChatAccess implements AutoCloseable {
             grants.finish(id, OK);
         }
         var stop = lease.stopped();
-        if (stop != OK || System.nanoTime() - start >= budget)
+        boolean interrupted = stop != OK || System.nanoTime() - start >= budget;
+        if (lease.echoed())
+            return new ChatResult(interrupted ? UNKNOWN : result.state(), UNSAFE, result.status(), null);
+        if (interrupted)
             return new ChatResult(lease.sent() ? UNKNOWN : UNSENT, stop == OK ? TIMEOUT : stop, result.status(), null);
         return result;
     }
 
     // A single classic HTTP exchange on an already checked socket. No route planner,
     // authentication challenge handler, cookie store, follow-up or retry chain.
-    private ChatResult exchange(ChatRequest req, Grants.Lease lease, long start, long budget, StreamMeter meter) {
+    private ChatResult exchange(ChatRequest req, Grants.Lease lease, long start, long budget, ObservationSession meter) {
         Integer status = null;
         Reason failure = INVALID;
         try (Socket tcp = new Socket(Proxy.NO_PROXY)) {
@@ -149,7 +158,7 @@ public final class ChatAccess implements AutoCloseable {
             var entity = response.getEntity();
             if (entity == null) return new ChatResult(RECEIVED, PROTOCOL, status, null);
             if (req.stream())
-                return new StreamResponse(meter,lease::contaminated,req.model()).read(entity.getContent(),MAX_BYTES);
+                return new StreamResponse(meter,lease::contaminated,lease::checkDelta,req.model()).read(entity.getContent(),MAX_BYTES);
             byte[] data = entity.getContent().readNBytes(MAX_BYTES + 1);
             if (data.length > MAX_BYTES) return new ChatResult(UNKNOWN, TOO_LARGE, status, null);
             // Closing the underlying TCP socket also aborts unread bodies without draining them.

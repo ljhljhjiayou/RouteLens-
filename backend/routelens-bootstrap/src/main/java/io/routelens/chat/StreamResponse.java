@@ -9,17 +9,18 @@ import static io.routelens.chat.ChatResult.Reason.*;
 import static io.routelens.chat.ChatResult.State.*;
 
 final class StreamResponse {
-    private final StreamMeter meter;
+    private final ObservationSession meter;
     private final Predicate<String> contaminated;
     private final String requested;
     private final StringBuilder text = new StringBuilder();
     private final StringBuilder data = new StringBuilder();
     private String model, finish;
-    private Long prompt, total;
-    private boolean error, usageSeen;
+    private final Predicate<String> checkDelta;
+    private boolean error, visible, unsafe;
 
-    StreamResponse(StreamMeter meter, Predicate<String> contaminated, String requested) {
+    StreamResponse(ObservationSession meter, Predicate<String> contaminated, Predicate<String> checkDelta, String requested) {
         this.meter = meter;
+        this.checkDelta = checkDelta;
         this.contaminated = contaminated;
         this.requested = requested;
     }
@@ -72,12 +73,13 @@ final class StreamResponse {
         if (payload.isEmpty()) return null;
         if (payload.equals("[DONE]")) {
             String answer = text.toString();
-            if (contaminated.test(answer) || contaminated.test(requested)) return failed(UNSAFE);
-            if (meter.snapshot("PENDING").firstTextNs() == null) return failed(NO_VISIBLE_TEXT);
+            if (unsafe || contaminated.test(answer) || contaminated.test(requested)) return failed(UNSAFE);
+            if (!visible) return failed(NO_VISIBLE_TEXT);
             if (finish == null || finish.isBlank())
                 return failed(PROTOCOL);
+            var usage = meter.declaration();
             return new ChatResult(RECEIVED,OK,200,new ChatResult.Answer("chat.completions",requested,
-                    model,answer,finish,prompt,meter.completion,total));
+                    model,answer,finish,usage.prompt(),usage.completion(),usage.total()));
         }
         JsonNode root = ChatResponse.JSON.readTree(payload);
         if (root.hasNonNull("error")) return failed(SERVER);
@@ -86,31 +88,41 @@ final class StreamResponse {
             if (contaminated.test(model)) return failed(UNSAFE);
         }
         var usage = root.path("usage");
-        if (usage.isObject()) {
+        if (!usage.isMissingNode() && !usage.isNull()) {
             if (contaminated.test(usage.toString())) return failed(UNSAFE);
             recordUsage(usage);
         }
         if (!root.path("choices").isArray()) return failed(PROTOCOL);
         for (var choice : root.path("choices")) {
             if (!choice.path("index").isIntegralNumber()) return failed(PROTOCOL);
-            if (!choice.path("index").asText().equals("0")) { meter.nonText=true; continue; }
+            if (!choice.path("index").asText().equals("0")) { meter.nonText(ProtocolEvent.Kind.OTHER); continue; }
             var delta = choice.path("delta");
             if (delta.hasNonNull("role") && !"assistant".equals(delta.get("role").textValue()))
                 return failed(PROTOCOL);
-            if (delta.hasNonNull("thinking") || delta.hasNonNull("tool_calls") || delta.hasNonNull("reasoning_content")
-                    || delta.hasNonNull("reasoning") || delta.hasNonNull("function_call")
-                    || delta.hasNonNull("audio") || delta.hasNonNull("refusal")) meter.nonText=true;
+            if (delta.hasNonNull("thinking") || delta.hasNonNull("reasoning_content") || delta.hasNonNull("reasoning"))
+                meter.nonText(ProtocolEvent.Kind.THINKING);
+            if (delta.hasNonNull("tool_calls") || delta.hasNonNull("function_call"))
+                meter.nonText(ProtocolEvent.Kind.TOOL);
+            if (delta.hasNonNull("audio") || delta.hasNonNull("refusal"))
+                meter.nonText(ProtocolEvent.Kind.OTHER);
             if (delta.hasNonNull("content")) {
                 String value = delta.get("content").textValue();
                 if (value == null || finish != null) return failed(PROTOCOL);
-                text.append(value);
-                meter.text(value);
+                if (!unsafe && checkDelta.test(value)) {
+                    unsafe = true;
+                    text.setLength(0);
+                }
+                if (!unsafe) text.append(value);
+                int size = visibleCharacters(value);
+                visible |= size > 0;
+                meter.text(size);
             }
             if (choice.hasNonNull("finish_reason")) {
                 if (finish != null) return failed(PROTOCOL);
                 finish = choice.get("finish_reason").textValue();
-                if ("tool_calls".equals(finish) || "function_call".equals(finish)) meter.nonText=true;
+                if ("tool_calls".equals(finish) || "function_call".equals(finish)) meter.nonText(ProtocolEvent.Kind.TOOL);
                 if (contaminated.test(finish)) return failed(UNSAFE);
+                meter.finishObserved();
             }
         }
         return null;
@@ -122,15 +134,19 @@ final class StreamResponse {
         Long t = ChatResponse.count(usage.path("total_tokens"));
         var details = usage.path("completion_tokens_details");
         Long r = ChatResponse.count(details.path("reasoning_tokens"));
-        if (usageSeen || c == null || t != null && (c > t || p != null && p != t-c)
-                || usage.has("prompt_tokens") && p == null || usage.has("total_tokens") && t == null)
-            meter.conflict = true;
-        if (details.path("audio_tokens").asLong() > 0 || details.path("rejected_prediction_tokens").asLong() > 0)
-            meter.nonText = true;
-        usageSeen = true;
-        prompt=p;
-        total=t;
-        meter.completion=c;
-        meter.reasoning=r;
+        Long audio = ChatResponse.count(details.path("audio_tokens"));
+        Long rejected = ChatResponse.count(details.path("rejected_prediction_tokens"));
+        boolean invalid = c == null || t != null && (c > t || p != null && p != t-c)
+                || usage.has("prompt_tokens") && p == null || usage.has("total_tokens") && t == null
+                || details.has("reasoning_tokens") && r == null || r != null && r > c
+                || details.has("audio_tokens") && audio == null || details.has("rejected_prediction_tokens") && rejected == null;
+        meter.usage(new ProtocolEvent.Usage(p,c,t,r,invalid,
+                audio != null && audio > 0 || rejected != null && rejected > 0));
+    }
+
+    static int visibleCharacters(String value) {
+        return (int)value.codePoints().filter(c -> !Character.isSpaceChar(c)
+                && !Character.isWhitespace(c) && !Character.isISOControl(c)
+                && Character.getType(c) != Character.FORMAT).count();
     }
 }

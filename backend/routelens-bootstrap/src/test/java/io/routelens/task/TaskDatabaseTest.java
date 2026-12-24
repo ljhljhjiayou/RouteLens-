@@ -334,9 +334,13 @@ class TaskDatabaseTest {
         assertThrows(IllegalStateException.class, () -> TaskQueue.handle(UUID.randomUUID()+":1",
                 id -> { throw new IllegalStateException("database unavailable"); }));
     }
-    @Test void transactionFaults() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    void transactionFaults(boolean streaming) throws Exception {
         for (int failAt : List.of(2,3)) {
             var connectionCount = new java.util.concurrent.atomic.AtomicInteger();
+            var dispatches = new java.util.concurrent.atomic.AtomicInteger();
+            var target = new java.util.concurrent.atomic.AtomicReference<String>();
             var data = new org.springframework.jdbc.datasource.DelegatingDataSource(pool) {
                 @Override public java.sql.Connection getConnection() throws java.sql.SQLException {
                     var delegate = super.getConnection();
@@ -344,7 +348,13 @@ class TaskDatabaseTest {
                         new Class<?>[]{java.sql.Connection.class}, (proxy, method, args) -> {
                             if ("commit".equals(method.getName()) && connectionCount.incrementAndGet() == failAt) {
                                 if (failAt == 2) delegate.commit();
-                                else delegate.rollback();
+                                else {
+                                    delegate.rollback();
+                                    assertEquals("SENDING",db.queryForObject(
+                                            "SELECT state FROM evaluation_task WHERE task_id=?",String.class,target.get()));
+                                    assertFalse(tasks.progress.events(target.get()).stream()
+                                            .anyMatch(e -> e.kind().equals("terminal")));
+                                }
                                 throw new java.sql.SQLException("simulated uncertain commit");
                             }
                             try { return method.invoke(delegate,args); }
@@ -353,12 +363,19 @@ class TaskDatabaseTest {
                 }
             };
             var injected = new EvaluationTasks(data,chat,clock::get);
-            var worker = new TaskWorker(injected);
+            var worker = new TaskWorker(injected,(request,grant,progress) -> {
+                dispatches.incrementAndGet();
+                return new SingleModelStrategy(chat).execute(request,grant,progress);
+            });
             // Register against the fault-injecting datasource. Do not count submission as a worker commit.
-            var actual = injected.submit(new TaskPlan(owner,UUID.randomUUID(),plan.root(),"m","q"),"key".toCharArray());
+            var actual = injected.submit(new TaskPlan(owner,UUID.randomUUID(),plan.root(),"m","q",1,1,streaming),
+                    "key".toCharArray());
+            target.set(actual.toString());
             connectionCount.set(0);
             String task = actual.toString();
-            when(chat.execute(any(),any())).thenReturn(new ChatResult(ChatResult.State.RECEIVED,ChatResult.Reason.OK,200,null));
+            var result = new ChatResult(ChatResult.State.RECEIVED,ChatResult.Reason.OK,200,null);
+            when(chat.execute(any(),any())).thenReturn(result);
+            when(chat.execute(any(),any(),any())).thenReturn(result);
             if (failAt == 2) {
                 assertThrows(RuntimeException.class, () -> worker.consume(task));
                 verify(chat,never()).execute(any(),any());
@@ -367,9 +384,14 @@ class TaskDatabaseTest {
             } else {
                 assertTrue(worker.consume(task));
                 assertTrue(worker.consume(task));
-                verify(chat,times(1)).execute(any(),any());
+                if (streaming) {
+                    verify(chat).execute(any(),any(),any());
+                    assertEquals(1,tasks.progress.events(task).stream().filter(e -> e.kind().equals("terminal")).count());
+                } else verify(chat).execute(any(),any());
                 assertEquals("SUCCEEDED",tasks.query(owner,actual).orElseThrow().state());
             }
+            assertEquals(failAt == 2 ? 0 : 1,dispatches.get());
+            if (failAt == 3) assertEquals(4,connectionCount.get());
         }
     }
     @Test void automaticDispatch() throws Exception {

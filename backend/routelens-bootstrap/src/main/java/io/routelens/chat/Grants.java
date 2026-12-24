@@ -76,7 +76,9 @@ final class Grants {
         private boolean claimed;
         private Socket socket;
         private Reason stopped;
-        private boolean sent;
+        private boolean sent, echoed;
+        private int[] prefix;
+        private int matched;
 
         Lease(Scope scope, char[] key, long deadline) {
             this.scope = scope;
@@ -98,6 +100,29 @@ final class Grants {
             if (sent) throw new IllegalStateException();
             sent = true;
             return "Bearer " + new String(key);
+        }
+
+        synchronized boolean echoed() { return echoed; }
+
+        // Carry only the matched prefix length across decoded content deltas.
+        synchronized boolean checkDelta(String value) {
+            check();
+            if (echoed) return true;
+            if (prefix == null) {
+                prefix = new int[key.length];
+                for (int i = 1, j = 0; i < key.length; i++) {
+                    while (j > 0 && key[i] != key[j]) j = prefix[j-1];
+                    if (key[i] == key[j]) j++;
+                    prefix[i] = j;
+                }
+            }
+            for (int i = 0; i < value.length(); i++) {
+                char c = value.charAt(i);
+                while (matched > 0 && c != key[matched]) matched = prefix[matched-1];
+                if (c == key[matched]) matched++;
+                if (matched == key.length) return echoed = true;
+            }
+            return false;
         }
 
         synchronized boolean contaminated(String value) {
@@ -122,6 +147,8 @@ final class Grants {
             stopped = reason;
             Arrays.fill(key, '\0');
             key = null;
+            prefix = null;
+            matched = 0;
             if (socket != null) {
                 try { socket.close(); } catch (java.io.IOException ignored) { }
                 socket = null;

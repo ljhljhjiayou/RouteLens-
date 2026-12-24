@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class MeteredSocketTest {
     @Test void headerReadAheadAndChunks() throws Exception {
         long[] clock = {0};
-        var meter = new StreamMeter(() -> clock[0], ignored -> {});
+        var meter = new ObservationSession(() -> clock[0], ignored -> {});
         var parts = new ArrayDeque<>(List.of("H","TTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nAB\r\n","1\r\nC\r\n0\r\n\r\n"));
         var socket = new Socket() {
             public OutputStream getOutputStream() { return OutputStream.nullOutputStream(); }
@@ -34,8 +34,8 @@ class MeteredSocketTest {
         assertEquals(300,clock[0]);
         connection.receiveResponseEntity(response);
         var in = response.getEntity().getContent();
-        for (int i=0;i<3;i++) meter.text(Character.toString(in.read()));
-        var result = meter.snapshot("OK");
+        for (int i=0;i<3;i++) meter.text(StreamResponse.visibleCharacters(Character.toString(in.read())));
+        var result = meter.finish(new ChatResult(ChatResult.State.RECEIVED,ChatResult.Reason.OK,200,null));
         assertEquals(100,result.firstByteNs());
         assertEquals(300,result.firstTextNs());
         assertEquals(2,result.firstCharacters());

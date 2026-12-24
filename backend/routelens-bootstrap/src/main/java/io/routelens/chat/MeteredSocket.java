@@ -8,7 +8,7 @@ final class MeteredSocket extends Socket {
     private final Socket delegate;
     private final InputStream input;
 
-    MeteredSocket(Socket delegate, StreamMeter meter) throws IOException {
+    MeteredSocket(Socket delegate, ObservationSession meter) throws IOException {
         this.delegate = delegate;
         input = new FilterInputStream(delegate.getInputStream()) {
             @Override public int read(byte[] bytes, int off, int len) throws IOException {

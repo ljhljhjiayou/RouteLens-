@@ -1,0 +1,15 @@
+package io.routelens.task;
+
+import io.routelens.chat.ChatAccess;
+import io.routelens.chat.ChatRequest;
+import java.util.UUID;
+import io.routelens.chat.ChatResult;
+import io.routelens.chat.Measurement;
+import java.util.function.Consumer;
+
+/** Called once after intent commits. Only settlement can be retried. */
+record SingleModelStrategy(ChatAccess chat) implements RequestStrategy {
+    @Override public ChatResult execute(ChatRequest request, UUID grant, Consumer<Measurement> progress) {
+        return request.stream() ? chat.execute(grant,request,progress) : chat.execute(grant,request);
+    }
+}
