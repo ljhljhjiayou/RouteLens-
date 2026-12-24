@@ -21,6 +21,28 @@ final class TaskWorker {
         db = tasks.db;
     }
 
+    private enum Claim { OWNED, BLOCKED, TERMINAL, NOT_OWNED, RETRY }
+
+    private Claim verifyClaim(String id,String token,boolean bound) {
+        return db.query("""
+                SELECT t.state,execution_token,phase,stage,o.state FROM evaluation_task t
+                LEFT JOIN evaluation_attempt USING(task_id)
+                LEFT JOIN evaluation_budget_task USING(task_id)
+                LEFT JOIN evaluation_outbox o USING(task_id)
+                WHERE t.task_id=? FOR UPDATE
+                """,rs -> {
+            if (!rs.next()) return Claim.RETRY;
+            String state=rs.getString(1);
+            if ("CLAIMED".equals(state) && token.equals(rs.getString(2)) && "CLAIMED".equals(rs.getString(3))
+                    && (!bound || "RESERVED".equals(rs.getString(4)))) return Claim.OWNED;
+            if (Set.of("QUEUED","CLAIMED","SENDING").contains(state)) return Claim.NOT_OWNED;
+            if (!"CLOSED".equals(rs.getString(5))) return Claim.RETRY;
+            if ("BUDGET_BLOCKED".equals(state))
+                return "BLOCKED".equals(rs.getString(4)) && rs.getString(2)==null ? Claim.BLOCKED : Claim.RETRY;
+            return Claim.TERMINAL;
+        },id);
+    }
+
     // Local exclusion protects recovery from a live call. The database transition
     // below, not this set or the broker message id, grants the execution right.
     boolean consume(String id) {
@@ -30,35 +52,51 @@ final class TaskWorker {
         boolean owned = false;
         try {
             if (!tasks.capacity.ready(slot)) return recover(id);
+            Claim claim;
             try {
-                owned = Boolean.TRUE.equals(tasks.tx.execute(s -> claim(id,token)));
+                claim=tasks.tx.execute(s -> acquire(id,token));
             } catch (RuntimeException uncertain) {
-                // 领取回执不明时，只有已落库且令牌匹配的原尝试可以继续。
                 try {
-                    owned = Boolean.TRUE.equals(tasks.tx.execute(s -> db.query("""
-                            SELECT state,execution_token,phase FROM evaluation_task
-                            LEFT JOIN evaluation_attempt USING(task_id) WHERE task_id=? FOR UPDATE
-                            """,rs -> rs.next() && "CLAIMED".equals(rs.getString(1))
-                            && token.equals(rs.getString(2)) && "CLAIMED".equals(rs.getString(3)),id)));
+                    claim=tasks.tx.execute(s -> verifyClaim(id,token,slot.window!=null));
                 } catch (RuntimeException unavailable) {
                     tasks.release(slot);
                     throw unavailable;
                 }
-                if (!owned) return terminal(id);
+                if (claim==Claim.NOT_OWNED) return false;
             }
-            if (!owned) return recover(id);
+            if (claim==Claim.BLOCKED || claim==Claim.TERMINAL) {
+                tasks.release(slot);
+                return true;
+            }
+            if (claim==Claim.RETRY) return false;
+            if (claim!=Claim.OWNED) return recover(id);
+            owned=true;
             tasks.capacity.claimed(slot);
             var context = slot.context;
-            boolean sending = Boolean.TRUE.equals(tasks.tx.execute(s -> {
-                if (!tasks.capacity.authorized(slot)) return false;
-                intent(id,token);
-                return true;
-            }));
-            if (!sending) {
+            BudgetBook.Gate gate=tasks.tx.execute(s -> {
+                if (slot.window==null) {
+                    if (!tasks.capacity.authorized(slot)) return null;
+                    intent(id,token);
+                    return new BudgetBook.Gate(null,null);
+                }
+                one(db.queryForList("""
+                        SELECT task_id FROM evaluation_task JOIN evaluation_attempt USING(task_id)
+                        WHERE task_id=? AND state='CLAIMED' AND execution_token=? AND phase='CLAIMED' FOR UPDATE
+                        """,id,token).size());
+                var decision=tasks.budgets.gate(id);
+                if (!tasks.capacity.authorized(slot)) return null;
+                if (decision.denial()!=null) block(id,"CLAIMED",decision.denial());
+                else intent(id,token);
+                return decision;
+            });
+            if (gate==null) {
                 abandon(id,"CLAIMED","NEED_AUTH");
                 return terminal(id);
             }
-            ChatResult result = strategy.execute(context.request(),context.grant(),tasks.progress.listener(id));
+            if (gate.denial()!=null) return true;
+            var listener=tasks.progress.listener(id);
+            ChatResult result = gate.remaining()==null ? strategy.execute(context.request(),context.grant(),listener)
+                    : strategy.execute(context.request(),context.grant(),listener,gate.remaining());
             for (int retry = 0; retry < 3; retry++) {
                 try {
                     tasks.tx.executeWithoutResult(s -> settle(id,token,result));
@@ -87,21 +125,44 @@ final class TaskWorker {
         return !Set.of("QUEUED","CLAIMED","SENDING").contains(states.getFirst());
     }
 
-    boolean claim(String id,String token) {
+    boolean claim(String id,String token) { return acquire(id,token)==Claim.OWNED; }
+
+    private Claim acquire(String id,String token) {
         // 等待行锁期间可能刚好越过派发期限，必须在锁内重查。
         db.queryForList("SELECT task_id FROM evaluation_task WHERE task_id=? FOR UPDATE",id);
-        if (!tasks.capacity.ready(tasks.capacity.get(id))) return false;
+        if (!tasks.capacity.ready(tasks.capacity.get(id))) return Claim.NOT_OWNED;
         int won = db.update("""
                 UPDATE evaluation_task SET state='CLAIMED' WHERE task_id=? AND state='QUEUED' AND request_limit=1
                   AND EXISTS (SELECT 1 FROM evaluation_outbox WHERE task_id=? AND event_version=1 AND state<>'CLOSED')
                 """,id,id);
-        if (won == 0) return false;
+        if (won == 0) return Claim.NOT_OWNED;
+        var slot=tasks.capacity.get(id);
+        String shortage=tasks.budgets.reserve(id,slot);
+        if (shortage!=null) {
+            if (shortage.equals("NEED_AUTH") || shortage.equals("DISPATCH_TIMEOUT")) {
+                one(db.update("UPDATE evaluation_task SET state='QUEUED' WHERE task_id=?",id));
+                return Claim.NOT_OWNED;
+            }
+            block(id,"QUEUED",shortage);
+            return Claim.BLOCKED;
+        }
         db.update("""
                 INSERT INTO evaluation_attempt(task_id,execution_token,phase,quota)
                 VALUES (?,?,'CLAIMED','RESERVED')
                 """,id,token);
         closeEvent(id);
-        return true;
+        return Claim.OWNED;
+    }
+
+    private void block(String id,String phase,String reason) {
+        one(db.update("UPDATE evaluation_task SET state='BUDGET_BLOCKED' WHERE task_id=?",id));
+        if ("CLAIMED".equals(phase)) one(db.update("""
+                UPDATE evaluation_attempt SET phase='FINISHED',finished_at=NOW(6),quota='RELEASED',
+                outcome='UNSENT',reason=? WHERE task_id=? AND phase='CLAIMED'
+                """,reason,id));
+        tasks.budgets.finish(id,"RELEASED",null,reason);
+        closeEvent(id);
+        tasks.progress.save(id,io.routelens.chat.Measurement.missing("BUDGET_BLOCKED"),true);
     }
 
     private void closeEvent(String id) {
@@ -126,7 +187,7 @@ final class TaskWorker {
         String state = switch (result.state()) {
             case RECEIVED -> result.reason() == OK ? "SUCCEEDED" : "FAILED_RECEIVED";
             case UNKNOWN -> "UNKNOWN";
-            case UNSENT -> result.reason() == NEED_AUTH || result.reason() == EXPIRED ? "NEED_AUTH" : "FAILED_UNSENT";
+            case UNSENT -> result.reason()==PLAN_EXPIRED ? "BUDGET_BLOCKED" : result.reason() == NEED_AUTH || result.reason() == EXPIRED ? "NEED_AUTH" : "FAILED_UNSENT";
         };
         String quota = switch (result.state()) {
             case RECEIVED -> "USED";
@@ -141,14 +202,28 @@ final class TaskWorker {
                 """,quota,result.state().name(),result.reason().name(),result.status(),
                 answer == null ? null : answer.promptTokens(),answer == null ? null : answer.completionTokens(),
                 answer == null ? null : answer.totalTokens(),id,token));
+        tasks.budgets.finish(id,quota,result,result.reason()==PLAN_EXPIRED ? "durationSeconds" : null);
         tasks.progress.save(id,result.measurement(),true);
     }
 
     private boolean abandon(String id,String state,String reason) {
         return Boolean.TRUE.equals(tasks.tx.execute(s -> {
+            String cause=reason;
+            if ("durationSeconds".equals(reason)) {
+                var slot=tasks.capacity.get(id);
+                if (!db.queryForList("SELECT state FROM evaluation_task WHERE task_id=? FOR UPDATE",String.class,id)
+                        .equals(List.of("QUEUED"))) return false;
+                boolean expired=tasks.budgets.expired(id);
+                cause=tasks.capacity.originalFailure(slot);
+                if (cause==null) {
+                    if (!expired) return false;
+                    block(id,state,reason);
+                    return true;
+                }
+            }
             boolean unknown = state.equals("SENDING");
             int changed = db.update("UPDATE evaluation_task SET state=? WHERE task_id=? AND state=?",
-                    unknown ? "UNKNOWN" : reason.equals("DISPATCH_TIMEOUT") ? "FAILED_UNSENT" : "NEED_AUTH",id,state);
+                    unknown ? "UNKNOWN" : cause.equals("DISPATCH_TIMEOUT") ? "FAILED_UNSENT" : "NEED_AUTH",id,state);
             if (changed == 0) return false;
             if (!state.equals("QUEUED")) {
                 one(db.update("""
@@ -157,8 +232,9 @@ final class TaskWorker {
                         """,unknown ? "HELD" : "RELEASED",unknown ? "UNKNOWN" : "UNSENT",
                         unknown ? "UNRESOLVED" : "NEED_AUTH",id,state));
             }
+            tasks.budgets.finish(id,unknown?"HELD":"RELEASED",null,null);
             closeEvent(id);
-            tasks.progress.save(id,unknown ? null : io.routelens.chat.Measurement.missing(reason),true);
+            tasks.progress.save(id,unknown ? null : io.routelens.chat.Measurement.missing(cause),true);
             return true;
         }));
     }

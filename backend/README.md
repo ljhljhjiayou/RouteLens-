@@ -112,7 +112,7 @@ ProtocolSamples 提供两套合成事件，NativeStreamTest 使用可控时钟�
 
 ### 本机流式任务进度
 
-先迁移 V002。仅单实例任务模式同时设置 RL_TASKS_ENABLED=true、RL_PROGRESS_ENABLED=true 和 SERVER_ADDRESS=127.0.0.1 时启用进度订阅。默认不发布业务路由。请直接连接回环地址和显式端口，不通过代理、转发或跨域页面。关闭进度开关不影响流式任务和证据保存。
+先迁移至 V003。仅单实例任务模式同时设置 RL_TASKS_ENABLED=true、RL_PROGRESS_ENABLED=true 和 SERVER_ADDRESS=127.0.0.1 时启用进度订阅。默认不发布业务路由。请直接连接回环地址和显式端口，不通过代理、转发或跨域页面。关闭进度开关不影响流式任务和证据保存。
 
 可信进程内以 ProgressEndpoint.issue(owner, task) 获取本人流式任务凭证。仅在内存中使用，5 分钟到期，revoke 或重启立即失效。不要把凭证写入 URL、命令行或日志。直接 GET /api/tasks/{taskId}/events，使用 Authorization Bearer 请求头。每次响应只包含当前任务的已提交阶段或白名单终态。accepted、sending、first_byte、first_text 和 terminal 按发生情况分配递增 id。客户端记住最后处理完成的序号，重连时放入 Last-Event-ID。已读完返回 204，游标错误 400，无效凭证 404，单任务超过 2 个或全局超过 16 个连接返回 429。10 秒空闲心跳没有序号，写入超过 3 秒结束订阅，断开不取消执行。
 
@@ -124,7 +124,7 @@ mvn -f backend/pom.xml test "-Dtest=ChatAccessTest#streamFlow" "-Dsurefire.failI
 
 ### V0.2 本机页面
 
-先完成 V002 与任务模式配置。仅在可信个人电脑上使用真实密钥。设置 SERVER_ADDRESS=127.0.0.1、RL_TASKS_ENABLED=true、RL_PROGRESS_ENABLED=true、RL_EVALUATION_ENABLED=true，使用上文的业务数据库与队列配置运行后端 JAR。在 frontend 执行 npm run dev，从[前端首页](http://localhost:5173/)进入真实测评，后端无需前端构建目录。仅使用仓库内置的本机开发代理。若需兼容原单模式，请在 frontend 执行 npm run build，启动后端前将 RL_EVALUATION_DIST 设为 frontend/dist 的绝对路径，再访问 http://127.0.0.1:8080/evaluate。免费复测见[演示指南](../docs/evaluation-demo.md)。
+先完成 V003 与任务模式配置。仅在可信个人电脑上使用真实密钥。设置 SERVER_ADDRESS=127.0.0.1、RL_TASKS_ENABLED=true、RL_PROGRESS_ENABLED=true、RL_EVALUATION_ENABLED=true，使用上文的业务数据库与队列配置运行后端 JAR。在 frontend 执行 npm run dev，从[前端首页](http://localhost:5173/)进入真实测评，后端无需前端构建目录。仅使用仓库内置的本机开发代理。若需兼容原单模式，请在 frontend 执行 npm run build，启动后端前将 RL_EVALUATION_DIST 设为 frontend/dist 的绝对路径，再访问 http://127.0.0.1:8080/evaluate。免费复测见[演示指南](../docs/evaluation-demo.md)。
 
 页面会话限 30 分钟且重启失效，任务凭证限 5 分钟。仅当前标签页保存最近一次意图关联号、任务号与序号。丢失回执时只查询。会话失效后请核对上游记录，不要直接重测。真实模式确认后可能计费。停用前停止提交、核对在途任务，正常关闭应用，移除 RL_EVALUATION_ENABLED 和 RL_EVALUATION_DIST 后重启即可退回原联调模式，不删除数据，不重放待核实任务。关闭全部三项开关可回到仅健康检查。
 
@@ -157,3 +157,32 @@ mvn -f backend/pom.xml clean verify
 等待项不发消息。取得执行位置 90 秒仍未领取时关闭原事件，快照返回 FAILED_UNSENT / DISPATCH_TIMEOUT，无尝试。五分钟临时授权剩余不足完整调用预算（默认 30 秒）优先记 NEED_AUTH。已启动的调用沿用原截止。发送结果不明保留 UNKNOWN / HELD，只核查原任务。
 
 升级前停止入口，查 evaluation_task 的 QUEUED、CLAIMED、SENDING，核对未关闭 outbox、RESERVED 和 HELD，等待执行及 ACK 排空。正常关闭停止新派发并允许在途工作收尾 40 秒，超时撤销授权并中断。重启无法重建密钥，未发需重新授权，发送意图未决不得重放。确认旧进程退出、库版本兼容且无在途后才可按原配置恢复已核验的旧包，禁止双消费者并跑。隔离回归用 RL_TASK_IT=true 执行 ConcurrencyLoadTest（持续至少 60 秒）及 TaskDatabaseTest（含短不可见期重投）。
+
+### V0.3 深度预算试算
+
+POST /api/evaluation/plans/preview 保留 planVersion=1。版本 2 增加 depth（mode 为 QUICK、STANDARD、DEEP 或 CUSTOM，只有 CUSTOM 填 count 1–60）和 budget。例如一组双端快速共 10 位，每次输入 1000、输出 200，A 每次 0.02 USD，B 每百万输入 2、输出 8 USD。预计 5 × (0.02 + 0.0036) = 0.118 USD。预算如下时缺 0.018 USD。
+
+```json
+{"depth":{"mode":"QUICK"},"budget":{"requests":10,"input":10000,"output":2000,"durationSeconds":300,"concurrency":1,"amounts":{"USD":"0.10"}}}
+```
+
+省略 amounts 关闭金额控制。已知小计按币种分别计算，未知位不补零，缺口只反映已知下界。请求位沿用同一固定提示词。预览不调用目录、推理或建账。
+
+任务模式要求 schema 1、2、3。按[迁移说明](../deploy/middleware/README.md)停受理、排空、备份，在隔离库验证 tasks 两次及原任务查询。旧程序不能连接升级库。已有新业务写入时只允许兼容修复，不回滚覆盖新账目。
+
+#### 内部预算操作
+
+只在可信任务模块内调用，浏览器不接受预算号或继续指令。使用原所有者、固定版本 2 计划和新的创建键调用 tasks.budgets.create(owner, creationKey, body)。返回的 budgetId 绑定有序格的请求指纹，缺估算或受控报价的格需更正后另建计划。对应单次 TaskPlan 必须使用同一端点、原模型、协议、固定提示词及版本、流式、一次上限和新提交键。
+
+```java
+var position = new BudgetBook.Position(budgetId, 1, "a", 1, null);
+var taskId = tasks.submit(plan, temporaryKey, position);
+var before = tasks.budgets.snapshot(owner, budgetId);
+var delta = Map.of("requests", BigDecimal.ONE);
+var trial = tasks.budgets.trial(owner, budgetId, delta);
+var addition = tasks.budgets.add(owner, budgetId, additionKey, delta);
+```
+
+追加仅提高原维度，累计次数不可超过请求位数量。按原截止加时，不延长凭据。重复追加键返回原回执及当前汇总。已受理等待项在原授权内可自动提升，等待不预留。仅当本人确认继续当前 BUDGET_BLOCKED 项时，使用同一位置、原任务号作为 Position 的最后一项，另给新提交键和新凭据。旧键仅查询。已收到错误、成功、未知、凭据失效均不得继续。
+
+只读核查用 snapshot 的 entries 和 ledger。按 requests、input、output、币种独立核算上限减已用、预留、冻结。未结算项数不参与调度。明确未发全部释放，明确响应含 429 计一次，可信输入输出分别按声明结算，其余沿用估算。冻结保留原预留，不能推定实扣。按量以单次报价精确重算，未知金额见 cells 中的 quote。超额结算先于发送意图提交时禁止放行，已经明确放行的在途调用仍可在时限内收尾。无需查询或复制密钥、目标或正文。

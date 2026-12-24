@@ -46,7 +46,7 @@ class PlanPreviewTest {
         bad(plan(0,false)); bad(plan(6,true)); bad(plan(1,true).put("mode","SINGLE"));
         bad(plan(1,false).put("mode","PAIRED"));
         for (String key:new String[]{"planVersion","promptVersion"})
-            assertEquals(409,assertThrows(PlanPreview.Invalid.class,()->preview(plan(1,false).put(key,2))).status);
+            assertEquals(409,assertThrows(PlanPreview.Invalid.class,()->preview(plan(1,false).put(key,3))).status);
         var p=plan(1,true);
         var a=at(p,"/rows/0/a");
         a.put("model","😀".repeat(512)); preview(p);
@@ -102,5 +102,41 @@ class PlanPreviewTest {
         at(tiny,"/defaults").remove("output");
         assertEquals(2,preview(tiny).total().unknown());
         assertEquals("0",preview(tiny).total().known().get("USD"));
+    }
+
+    @Test void depths() {
+        var p=plan(5,true).put("planVersion",2);
+        var d=p.putObject("depth");
+        var b=p.putObject("budget").put("input",0).put("output",0).put("requests",0).put("durationSeconds",30).put("concurrency",1);
+        assertEquals(600,preview(p.put("planVersion",2).set("depth",d.put("mode","DEEP"))).total().missingInput());
+        assertEquals(600,preview(p).total().unknown());
+        d.put("mode","STANDARD"); assertEquals(200,preview(p).total().requests());
+        d.put("mode","QUICK"); assertEquals(50,preview(p).total().requests());
+        d.put("count",1); bad(p);
+        d.put("mode","CUSTOM");
+        for (int n:new int[]{1,60}) { d.put("count",n); assertEquals(n*10,preview(p).total().requests()); }
+        for (int n:new int[]{0,61}) { d.put("count",n); bad(p); }
+        d.put("count",1.1); bad(p); d.put("count",1);
+        bad(p.deepCopy().put("planVersion",1)); bad(p.deepCopy().put("execute",true));
+        b.put("requests",11); bad(p); b.put("requests",0).put("concurrency",3); bad(p);
+        b.put("concurrency",2).putObject("amounts").put("USD","0.000000000000001"); bad(p);
+    }
+
+    @Test void pairedBudget() {
+        var p=plan(1,true).put("planVersion",2);
+        p.putObject("depth").put("mode","QUICK");
+        p.putObject("defaults").put("input",1000).put("output",200);
+        p.putObject("budget").put("input",10000).put("output",2000).put("requests",10)
+                .put("durationSeconds",30).put("concurrency",2).putObject("amounts").put("USD","0.10");
+        at(p,"/rows/0/a").putObject("quote").put("mode","PER_CALL").put("perCall","0.02").put("currency","USD");
+        assertEquals(5,preview(p).total().unknown());
+        assertEquals(java.util.List.of("quote"),preview(p).groups().getFirst().items().getLast().range().missing());
+        at(p,"/rows/0/b").putObject("quote").put("mode","PER_MILLION").put("currency","USD")
+                .put("inputPrice","2").put("outputPrice","8");
+        var r=preview(p);
+        assertEquals("0.1180",r.total().known().get("USD"));
+        assertEquals("0.018",r.check().gaps().get("USD"));
+        assertEquals(10000,r.total().input());
+        assertEquals(2000,r.total().output());
     }
 }

@@ -42,6 +42,12 @@ final class EvaluationEndpoint {
     }
 
     private DirectoryGate directory;
+    private long minimumSeconds=30;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void timing(io.routelens.chat.ChatAccess chat) {
+        minimumSeconds=Math.ceilDiv(chat.budgetNanos(),1_000_000_000L);
+    }
 
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     void directory(io.routelens.chat.ModelDirectory client) {
@@ -65,7 +71,7 @@ final class EvaluationEndpoint {
     @PostMapping("/plans/preview")
     PlanPreview.Result preview(HttpServletRequest req,HttpServletResponse res) throws IOException {
         identity(req,res,false);
-        return PlanPreview.preview(planningBody(req),java.time.Instant.now());
+        return PlanPreview.preview(planningBody(req),java.time.Instant.now(),minimumSeconds);
     }
 
     @PostMapping("/models")

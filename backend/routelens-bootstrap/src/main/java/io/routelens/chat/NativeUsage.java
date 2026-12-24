@@ -7,7 +7,7 @@ final class NativeUsage {
     private final Protocol protocol;
     private final Counter input = new Counter(), cached = new Counter(), creation = new Counter();
     private final Counter output = new Counter(), reasoning = new Counter(), total = new Counter();
-    private boolean seen, invalid, outputUpdated;
+    private boolean seen, invalid, outputUpdated, malformed;
 
     NativeUsage(Protocol protocol) { this.protocol = protocol; }
 
@@ -31,7 +31,7 @@ final class NativeUsage {
     void update(JsonNode u, boolean initial) {
         if (u.isMissingNode() || u.isNull()) return;
         seen = true;
-        if (!u.isObject()) invalid = true;
+        if (!u.isObject()) malformed = invalid = true;
         input.accept(u,"input_tokens");
         output.accept(u,"output_tokens");
         if (!initial && u.has("output_tokens")) outputUpdated = true;
@@ -66,6 +66,13 @@ final class NativeUsage {
         if (protocol == Protocol.RESPONSES && p != null && o != null && p > Long.MAX_VALUE-o) invalid = true;
         if (t != null && (p != null && p > t || o != null && (o > t || p != null && p != t-o)))
             invalid = true;
+        boolean conflict=malformed || total.rejected || t!=null && (p!=null && p>t ||
+                o!=null && (o>t || p!=null && p!=t-o));
+        if (complete && !conflict) {
+            Long c=cached.trusted();
+            session.declare(cached.rejected || c!=null && p!=null && c>p ? null : p,
+                    reasoning.rejected || r!=null && o!=null && r>o ? null : o);
+        }
         session.evidence(new Measurement.Evidence(protocol,input.trusted(),cached.trusted(),
                 creation.trusted(),output.value,o != null));
         if (seen) session.usage(new ProtocolEvent.Usage(p,o,t,r,invalid,false));

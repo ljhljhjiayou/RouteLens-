@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { api, type Session } from './evaluation'
-import { cell, target, protocols, payload, directoryNotice, describePlanError,
+import { cell, trial, target, protocols, payload, directoryNotice, describePlanError,
   type Directory, type Side, type Row, type Preview } from './planning'
 import PlanSummary from './PlanSummary.vue'
 import './styles/planning.css'
@@ -13,6 +13,8 @@ const sides = computed<Side[]>(()=>paired.value ? ['a','b'] : ['a'])
 const ends = reactive({a:target(), b:target()})
 const activeEnds = computed(()=>sides.value.map(side=>({side,end:ends[side]})))
 function cells(row:Row) { return sides.value.map(side=>({side,c:row[side]})) }
+const budget=reactive(trial())
+const limits={requests:'请求次数',input:'输入 Token',output:'输出 Token',durationSeconds:'计划时长（秒）'}
 const defaults = reactive({input:'',output:''})
 let serial = 0
 function newRow() { return {id:++serial,a:cell(),b:cell()} }
@@ -28,7 +30,7 @@ function invalidate() {
   waiting.value = false
   error.value = ''
 }
-watch([rows,defaults,paired],invalidate,{deep:true,flush:'sync'})
+watch([rows,defaults,paired,budget],invalidate,{deep:true,flush:'sync'})
 function clearDirectory(side:Side) {
   jobs[side]?.abort()
   Object.assign(ends[side],{confirmed:false, pending:false, ids:[], selected:[], search:'',message:''})
@@ -102,7 +104,7 @@ async function preview() {
   const job = jobs.preview = new AbortController()
   waiting.value = true
   try {
-    const body = payload(paired.value,ends,defaults,rows.value,props.session.version)
+    const body = payload(paired.value,ends,defaults,rows.value,props.session.version,budget)
     const data = await api<Preview>('plans/preview',job.signal,undefined,props.session.csrf,body,props.base)
     if (!job.signal.aborted) result.value = data
   } catch (e) {
@@ -125,7 +127,7 @@ onBeforeUnmount(()=>{
         <h2>{{ paired ? '双端逐行配对' : '单端批量计划' }}</h2>
         <button type="button" class="secondary pair" @click="togglePair">{{ paired ? '切换单端' : '添加对照端 B' }}</button>
       </div>
-      <p>最多 5 组，每端每组 1 次流式请求。手填无需密钥，仅在本机估算，不会派发或预留额度。退出或刷新会清空草稿。</p>
+      <p>最多 5 组，默认每端每组 1 次流式请求。手填无需密钥，仅在本机估算，不会派发或预留额度。退出或刷新会清空草稿。</p>
       <p>固定提示词 · {{ session.prompt }}</p>
       <div :class="{columns:paired}">
         <article v-for="{side,end} in activeEnds" :key="side" :data-end="side">
@@ -198,9 +200,35 @@ onBeforeUnmount(()=>{
         </article>
       </div>
     </section>
+    <section class="panel budget">
+        <label>测评深度（每端每模型）
+          <select v-model="budget.mode" class="depth">
+            <option value="">原单次预览</option><option value="QUICK">快速 · 5 位</option>
+            <option value="STANDARD">标准 · 20 位</option><option value="DEEP">深度 · 60 位</option>
+            <option value="CUSTOM">自定义 · 1–60 位</option>
+          </select>
+        </label>
+        <template v-if="budget.mode">
+          <p>请求位只表示计划请求数量，不代表已有题目。填写整份计划的预算上限，仅供试算。</p>
+          <div class="columns">
+            <label v-if="budget.mode==='CUSTOM'">每格请求位<input v-model="budget.count" inputmode="numeric" /></label>
+            <label v-for="(label,key) in limits" :key="key">{{ label }}<input v-model="budget[key]" :name="key" inputmode="numeric" autocomplete="off" /></label>
+            <label>计划并发<select v-model="budget.concurrency"><option>1</option><option>2</option></select></label>
+          </div>
+          <label class="consent"><input v-model="budget.limited" type="checkbox" />限制各币种费用</label>
+          <template v-if="budget.limited">
+            <div v-for="(entry,i) in budget.amounts" :key="i" class="columns">
+              <label>币种<input v-model="entry.currency" maxlength="3" /></label>
+              <label>金额上限<input v-model="entry.amount" inputmode="decimal" /></label>
+              <button v-if="budget.amounts.length>1" type="button" class="secondary" @click="budget.amounts.splice(i,1)">移除币种</button>
+            </div>
+            <button type="button" class="secondary" @click="budget.amounts.push({currency:'',amount:''})">添加币种</button>
+          </template>
+        </template>
+    </section>
     <div class="toolbar">
       <button type="button" class="secondary add" :disabled="rows.length>=5" @click="rows.push(newRow())">＋ 添加组</button>
-      <button type="button" class="preview" :disabled="waiting" @click="preview">{{ waiting?'估算中…':'预览计划' }} · {{ rows.length*sides.length }} 项</button>
+      <button type="button" class="preview" :disabled="waiting" @click="preview">{{ waiting?'估算中…':'预览计划' }} · {{ rows.length*sides.length }} 格</button>
     </div>
     <p v-if="error" role="alert">{{ error }}</p>
     <PlanSummary v-if="result" :plan="result" :ends="ends" />

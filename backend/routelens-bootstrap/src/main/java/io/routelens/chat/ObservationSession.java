@@ -88,6 +88,10 @@ final class ObservationSession {
 
     void nonText(Kind kind) { emit(new NonText(kind)); }
     void finishObserved() { emit(new FinishObserved()); }
+    private ChatResult.Declared declared=ChatResult.Declared.NONE;
+    void declare(Long input,Long output) { declared=new ChatResult.Declared(input,output); }
+    ChatResult.Declared declared() { return declared; }
+
     void usage(Usage value) { emit(value); }
     Usage declaration() { return usage; }
 

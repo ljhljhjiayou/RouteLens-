@@ -58,15 +58,19 @@ class TaskConfiguration {
     }
 
     static void validateSchema(JdbcTemplate db) {
-        if (!java.util.List.of(1,2).equals(db.queryForList("SELECT version FROM evaluation_schema ORDER BY version",Integer.class)))
+        if (!java.util.List.of(1,2,3).equals(db.queryForList("SELECT version FROM evaluation_schema ORDER BY version",Integer.class)))
             throw new IllegalStateException("Unexpected task version");
         db.queryForList("SELECT summary FROM evaluation_measurement LIMIT 0");
         db.queryForList("SELECT seq,kind,elapsed_ns FROM evaluation_progress LIMIT 0");
+        db.queryForList("SELECT ledger,deadline_us,parallelism,cells FROM evaluation_budget LIMIT 0");
+        db.queryForList("SELECT stage,reservation,settled,current_flag FROM evaluation_budget_task LIMIT 0");
+        db.queryForList("SELECT addition_key,receipt FROM evaluation_budget_addition LIMIT 0");
         // Exercise the actual DML privileges without writing a row.
         for (String table : new String[]{"evaluation_task", "evaluation_attempt", "evaluation_outbox",
-                "evaluation_measurement", "evaluation_progress"}) {
-            db.queryForList("SELECT task_id FROM " + table + " LIMIT 0");
-            db.update("UPDATE " + table + " SET task_id=task_id WHERE 1=0");
+                "evaluation_measurement", "evaluation_progress","evaluation_budget","evaluation_budget_task","evaluation_budget_addition"}) {
+            String id=table.startsWith("evaluation_budget") ? "budget_id" : "task_id";
+            db.queryForList("SELECT "+id+" FROM " + table + " LIMIT 0");
+            db.update("UPDATE " + table + " SET "+id+"="+id+" WHERE 1=0");
             db.update("INSERT INTO " + table + " SELECT * FROM " + table + " WHERE 1=0");
         }
     }

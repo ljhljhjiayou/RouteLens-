@@ -66,20 +66,26 @@ public final class ChatAccess implements AutoCloseable {
     }
 
     public ChatResult execute(UUID id, ChatRequest request, java.util.function.Consumer<Measurement> progress) {
+        return execute(id,request,progress,()->Long.MAX_VALUE);
+    }
+
+    public ChatResult execute(UUID id,ChatRequest request,java.util.function.Consumer<Measurement> progress,
+                              java.util.function.LongSupplier remaining) {
         long started = System.nanoTime();
         var meter = request != null && request.stream() ? sessions.apply(progress) : null;
         if (meter != null) meter.evidence(Measurement.Evidence.initial(request.scope().protocol()));
-        ChatResult result = attempt(id, request, meter);
+        ChatResult result = attempt(id, request, meter,remaining);
         if (meter != null) {
             var summary = meter.finish(result);
-            result = new ChatResult(result.state(),result.reason(),result.status(),result.answer(),summary);
+            result = new ChatResult(result.state(),result.reason(),result.status(),result.answer(),summary,
+                    result.reason()==UNSAFE ? ChatResult.Declared.NONE : meter.declared());
         }
         LOG.debug("chat state={} reason={} status={} elapsedMs={}", result.state(), result.reason(),
                 result.status(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
         return result;
     }
 
-    private ChatResult attempt(UUID id, ChatRequest request, ObservationSession meter) {
+    private ChatResult attempt(UUID id, ChatRequest request, ObservationSession meter,java.util.function.LongSupplier remaining) {
         if (request == null) return new ChatResult(UNSENT, INVALID, null, null);
         var lease = grants.claim(id, request.scope());
         if (lease == null) return new ChatResult(UNSENT, NEED_AUTH, null, null);
@@ -89,6 +95,7 @@ public final class ChatAccess implements AutoCloseable {
         ChatResult result;
         try {
             if (budget < limit.toNanos()) return new ChatResult(UNSENT, NEED_AUTH, null, null);
+            if (remaining.getAsLong()<limit.toNanos()) return new ChatResult(UNSENT,PLAN_EXPIRED,null,null);
             alarm = timer.schedule(() -> lease.stop(TIMEOUT), budget, TimeUnit.NANOSECONDS);
             result = exchange(request, lease, start, budget, meter);
         } catch (RejectedExecutionException closed) {

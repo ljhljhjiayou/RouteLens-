@@ -19,6 +19,11 @@ record SingleModelStrategy(ChatAccess chat) implements RequestStrategy {
         }
     }
 
+    @Override public ChatResult execute(ChatRequest request,UUID grant,Consumer<Measurement> progress,
+                                        java.util.function.LongSupplier remaining) {
+        return chat.execute(grant,request,progress,remaining);
+    }
+
     @Override public ChatResult execute(ChatRequest request, UUID grant, Consumer<Measurement> progress) {
         return request.stream() ? chat.execute(grant,request,progress) : chat.execute(grant,request);
     }

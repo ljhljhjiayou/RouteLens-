@@ -34,9 +34,13 @@ public record TaskPlan(String owner, UUID key, String root, String model, String
     }
 
     String digest() {
+        return fingerprint(root, protocol.planId(stream), model, text, "" + limit, "" + version);
+    }
+
+    static String fingerprint(String... fields) {
         try {
             var digest = MessageDigest.getInstance("SHA-256");
-            for (String field : new String[]{root, protocol.planId(stream), model, text, "" + limit, "" + version}) {
+            for (String field : fields) {
                 if (!UTF_8.newEncoder().canEncode(field)) throw new IllegalArgumentException("Invalid plan");
                 byte[] bytes = field.getBytes(UTF_8);
                 digest.update(ByteBuffer.allocate(4).putInt(bytes.length).array());

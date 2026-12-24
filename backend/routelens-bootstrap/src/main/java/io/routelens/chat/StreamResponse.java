@@ -13,7 +13,8 @@ final class StreamResponse {
     private final StringBuilder text = new StringBuilder();
     private String model, finish;
     private final Predicate<String> checkDelta;
-    private boolean visible, unsafe;
+    private boolean visible, unsafe, inputConflict, outputConflict, globalConflict;
+    private Long input,output;
 
     StreamResponse(ObservationSession meter, Predicate<String> contaminated, Predicate<String> checkDelta, String requested) {
         this.meter = meter;
@@ -33,6 +34,7 @@ final class StreamResponse {
     private ChatResult dispatch(String payload) throws IOException {
         if (payload.isEmpty()) return null;
         if (payload.equals("[DONE]")) {
+            if (!globalConflict) meter.declare(inputConflict?null:input,outputConflict?null:output);
             String answer = text.toString();
             if (unsafe || contaminated.test(answer) || contaminated.test(requested)) return failed(UNSAFE);
             if (!visible) return failed(NO_VISIBLE_TEXT);
@@ -97,6 +99,14 @@ final class StreamResponse {
         Long r = ChatResponse.count(details.path("reasoning_tokens"));
         Long audio = ChatResponse.count(details.path("audio_tokens"));
         Long rejected = ChatResponse.count(details.path("rejected_prediction_tokens"));
+        // 观察器保留原整体口径，结算独立判断两维。只在 DONE 时确认声明。
+        inputConflict |= usage.has("prompt_tokens") && (p==null || input!=null && !input.equals(p));
+        outputConflict |= usage.has("completion_tokens") && (c==null || output!=null && !output.equals(c))
+                || r!=null && c!=null && r>c;
+        if (p!=null) input=p;
+        if (c!=null) output=c;
+        globalConflict |= !usage.isObject() || t!=null && (input!=null && input>t ||
+                output!=null && (output>t || input!=null && input!=t-output));
         boolean invalid = c == null || t != null && (c > t || p != null && p != t-c)
                 || usage.has("prompt_tokens") && p == null || usage.has("total_tokens") && t == null
                 || details.has("reasoning_tokens") && r == null || r != null && r > c

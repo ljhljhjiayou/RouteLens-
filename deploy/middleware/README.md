@@ -42,8 +42,8 @@ Docker Desktop 的 Linux 环境本次可用约 7.56 GiB。五个常驻容器采�
 
 ## V0.2 任务资源
 
-在本目录完成 up 和 ready 后执行 `node ctl.mjs tasks $project`。仅迁移步骤通过容器本地管理员执行 migrations/V001__evaluation.sql 和 migrations/V002__streaming.sql，业务端沿用 app，不授予建表权限。新库与现有卷都可重复执行，先备份已有业务数据。若版本或结构不符请停止并检查迁移历史，不删除数据卷。独立创建 RL_EVALUATION_TASK 和 RL_EVALUATION_TASK_GROUP，不替换 RL_CHECK。以 `node ctl.mjs mq $project` 复查原探针。宿主机访问 Proxy 应使用 MQ_PORT，不能使用容器服务名。
+在本目录完成 up 和 ready 后执行 `node ctl.mjs tasks $project`。仅迁移步骤通过容器本地管理员执行 migrations/V001__evaluation.sql、migrations/V002__streaming.sql 和 migrations/V003__budget.sql，业务端沿用 app，不授予建表权限。新库与现有卷都可重复执行，先备份已有业务数据。若版本或结构不符请停止并检查迁移历史，不删除数据卷。独立创建 RL_EVALUATION_TASK 和 RL_EVALUATION_TASK_GROUP，不替换 RL_CHECK。以 `node ctl.mjs mq $project` 复查原探针。宿主机访问 Proxy 应使用 MQ_PORT，不能使用容器服务名。
 
-升级前停止受理并排空在途任务，备份业务库。V002 追加 evaluation_measurement 和 evaluation_progress，保留旧任务，启动校验版本集合 1、2 和读写权限。回退旧包前停写、核实无未决流式任务并备份，管理员仅撤销 evaluation_schema 中版本 2 的登记，保留两张表，复核旧包启动及历史任务查询。重新运行 tasks 恢复版本登记。
+升级前停止受理并排空在途任务，备份业务库。V002 保留测量和进度，V003 增加 evaluation_budget、evaluation_budget_task、evaluation_budget_addition。启动要求完整版本 1、2、3 和 app 的查询、插入、更新权限，沿用 routelens 库授权。升级前在隔离库验证从空库和旧备份升级、重复执行 tasks 及历史查询。旧包只识别 1、2。仅在切换前无新业务写入时可恢复已核验的旧备份再启旧包，否则停止受理、保留新库并使用兼容修复版本。禁止删除版本登记或重放任务。
 
 宿主机业务消费要求独立 Proxy 使用 CLUSTER 模式及请求端口。升级内嵌 Proxy 部署时，先用原项目名 stop 再 up，保留 .env 与原卷。容器探针访问 proxy:8081，宿主机访问 127.0.0.1 的 MQ_PORT。TCP 可达但客户端超时时检查是否仍在使用内嵌 Proxy 并返回容器 IP。独立 Proxy 增加一个 JVM，请用 docker stats 评估本机资源。

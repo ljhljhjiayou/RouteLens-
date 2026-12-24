@@ -262,9 +262,10 @@ async function main() {
     await stage('task schema',30,()=>{
       sql(readFileSync('migrations/V001__evaluation.sql','utf8'))
       sql(readFileSync('migrations/V002__streaming.sql','utf8'))
-      requireOk(sql('SELECT GROUP_CONCAT(version ORDER BY version) FROM routelens.evaluation_schema','app')==='1,2','schema version')
+      sql(readFileSync('migrations/V003__budget.sql','utf8'))
+      requireOk(sql('SELECT GROUP_CONCAT(version ORDER BY version) FROM routelens.evaluation_schema','app')==='1,2,3','schema version')
       requireOk(sql(`SELECT COUNT(*) FROM information_schema.referential_constraints
-        WHERE constraint_schema='routelens' AND referenced_table_name='evaluation_task'`)==='4','foreign keys')
+        WHERE constraint_schema='routelens' AND referenced_table_name='evaluation_task'`)==='5','foreign keys')
     })
     return stage('task routes',60,()=>routes(true,'RL_EVALUATION_TASK'))
   }

@@ -8,5 +8,9 @@ import java.util.function.Consumer;
 
 @FunctionalInterface
 interface RequestStrategy {
+    default ChatResult execute(ChatRequest request,UUID grant,Consumer<Measurement> progress,
+                               java.util.function.LongSupplier remaining) {
+        return execute(request,grant,progress);
+    }
     ChatResult execute(ChatRequest request, UUID grant, Consumer<Measurement> progress);
 }

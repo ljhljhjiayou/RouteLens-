@@ -12,6 +12,7 @@ final class TaskCapacity {
     static final class Slot {
         final String id, owner, target;
         final UUID key;
+        volatile BudgetBook.Window window;
         private boolean executing, committed, claimed;
         private long accepted, promoted;
         volatile EvaluationTasks.Context context;
@@ -44,20 +45,35 @@ final class TaskCapacity {
     }
 
     private boolean fits(Slot candidate, boolean executing) {
-        int count=0, owner=0, target=0;
+        int count=0, owner=0, target=0,plan=0;
         for (var slot : slots.values()) {
             if (slot.executing != executing) continue;
             count++;
+            if (candidate.window!=null && slot.window!=null && candidate.window.id().equals(slot.window.id())) plan++;
             if (slot.owner.equals(candidate.owner)) owner++;
             if (slot.target.equals(candidate.target)) target++;
         }
-        return executing ? count<4 && owner<2 && target<2 : count<16 && owner<4 && target<8;
+        return executing ? count<4 && owner<2 && target<2 && (candidate.window==null || plan<candidate.window.parallel()) : count<16 && owner<4 && target<8;
     }
 
     synchronized Slot reserve(String id, TaskPlan plan) {
+        return reserve(id,plan,null);
+    }
+
+    synchronized void refresh(BudgetBook.Window next) {
+        for (var slot:slots.values()) {
+            var old=slot.window;
+            if (old!=null && old.id().equals(next.id()))
+                slot.window=new BudgetBook.Window(old.id(),Math.max(old.parallel(),next.parallel()),
+                        next.deadline()-old.deadline()>0 ? next.deadline() : old.deadline());
+        }
+    }
+
+    synchronized Slot reserve(String id,TaskPlan plan,BudgetBook.Window window) {
         if (closed || slots.containsKey(id)) throw new IllegalStateException();
         promote();
         var slot = new Slot(id,plan);
+        slot.window=window;
         slot.executing = fits(slot,true);
         if (!slot.executing && !fits(slot,false)) {
             rejected++;
@@ -98,6 +114,12 @@ final class TaskCapacity {
     }
 
     synchronized String failure(Slot slot) {
+        String original=originalFailure(slot);
+        if (original!=null || !owns(slot) || !slot.committed || slot.claimed) return original;
+        return slot.window!=null && slot.window.deadline()-clock.getAsLong()<budget ? "durationSeconds" : null;
+    }
+
+    synchronized String originalFailure(Slot slot) {
         if (!owns(slot) || !slot.committed || slot.claimed) return null;
         if (!authorized(slot)) return "NEED_AUTH";
         return slot.executing && clock.getAsLong()-slot.promoted >= DISPATCH ? "DISPATCH_TIMEOUT" : null;
@@ -111,7 +133,7 @@ final class TaskCapacity {
         if (closed) return;
         // 受阻项不占部分名额，后续符合全部条件的任务可以先行。
         for (var slot : slots.values()) {
-            if (!slot.executing && slot.committed && authorized(slot) && fits(slot,true)) {
+            if (!slot.executing && slot.committed && failure(slot)==null && fits(slot,true)) {
                 slot.promoted = clock.getAsLong();
                 slot.executing = true;
             }

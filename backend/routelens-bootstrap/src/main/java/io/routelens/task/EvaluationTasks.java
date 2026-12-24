@@ -33,11 +33,16 @@ public final class EvaluationTasks {
     final TaskProgress progress;
     private final LongSupplier clock;
     final TaskCapacity capacity;
+    final BudgetBook budgets;
     final Set<String> running = ConcurrentHashMap.newKeySet();
     private final ReentrantLock[] stripes = new ReentrantLock[64];
     private volatile Runnable wake = () -> {};
 
     EvaluationTasks(DataSource data, ChatAccess chat, LongSupplier clock) {
+        this(data,chat,clock,null);
+    }
+
+    EvaluationTasks(DataSource data, ChatAccess chat, LongSupplier clock,LongSupplier databaseMicros) {
         this.chat = chat;
         this.clock = clock;
         Arrays.setAll(stripes,i -> new ReentrantLock());
@@ -46,15 +51,20 @@ public final class EvaluationTasks {
         tx = new TransactionTemplate(new JdbcTransactionManager(data));
         tx.setPropagationBehavior(TransactionTemplate.PROPAGATION_REQUIRES_NEW);
         tx.setTimeout(8);
+        budgets=new BudgetBook(db,tx,clock,Math.max(1,chat.budgetNanos()),capacity,databaseMicros);
         progress = new TaskProgress(db,tx);
     }
 
     void onCommit(Runnable wake) { this.wake = wake; }
 
     public UUID submit(TaskPlan plan, char[] secret) {
+        return submit(plan,secret,null);
+    }
+
+    UUID submit(TaskPlan plan,char[] secret,BudgetBook.Position position) {
         try {
             Objects.requireNonNull(plan, "plan");
-            String digest = plan.digest();
+            String digest = position==null ? plan.digest() : position.digest(plan);
             var lock = stripe(plan.owner(),plan.key());
             try {
                 if (!lock.tryLock(2,TimeUnit.SECONDS)) throw new IllegalStateException("Admission busy");
@@ -66,9 +76,10 @@ public final class EvaluationTasks {
                 if (!capacity.open()) throw new IllegalStateException("Closing");
                 var prior = lookup(plan.owner(),plan.key());
                 if (prior != null) return match(prior,digest);
+                var window=position==null ? null : budgets.check(plan,position);
                 UUID id = UUID.randomUUID();
                 if (plan.limit()==1) ChatRequest.validateKey(secret);
-                var slot = plan.limit()==1 ? capacity.reserve(id.toString(),plan) : null;
+                var slot = plan.limit()==1 ? capacity.reserve(id.toString(),plan,window) : null;
                 try {
                     tx.executeWithoutResult(status -> {
                         if (slot != null) TransactionSynchronizationManager.registerSynchronization(
@@ -79,7 +90,7 @@ public final class EvaluationTasks {
                                 else slot.uncertain = true;
                             }
                         });
-                        insert(plan,id.toString(),digest,secret,slot);
+                        insert(plan,id.toString(),digest,secret,slot,position);
                     });
                 } catch (RuntimeException failure) {
                     if (slot != null && slot.context == null) release(slot);
@@ -126,13 +137,14 @@ public final class EvaluationTasks {
         return existing.task;
     }
 
-    private void insert(TaskPlan p, String id, String digest, char[] secret, TaskCapacity.Slot slot) {
+    private void insert(TaskPlan p, String id, String digest, char[] secret, TaskCapacity.Slot slot,BudgetBook.Position position) {
         db.update("""
                 INSERT INTO evaluation_task
                 (task_id,owner_kind,owner_id,idempotency_key,plan_digest,plan_version,request_limit,state)
                 VALUES (?,?,?,?,?,?,?,?)
                 """, id, kind(p.owner()), identity(p.owner()), p.key().toString(), digest, p.version(),
                 p.limit(), p.limit() == 0 ? "LIMIT_REACHED" : "QUEUED");
+        if (position!=null) budgets.bind(id,position);
         if (p.stream()) progress.accepted(id,p.limit()==0,p.protocol());
         if (p.limit() == 0) return;
         var req = p.request(id);
@@ -176,6 +188,7 @@ public final class EvaluationTasks {
             }
             if (slot.context != null && clock.getAsLong()-slot.context.expires >= 0) cancel(slot);
         }
+        budgets.refresh();
         capacity.promote();
     }
 
@@ -221,10 +234,11 @@ public final class EvaluationTasks {
         if (owner == null || !owner.matches("(user|guest):[a-zA-Z0-9_-]{1,128}")) return Optional.empty();
         return db.query("""
                 SELECT state,request_limit,quota,
-                       COALESCE(reason,CASE WHEN state='FAILED_UNSENT' AND quota IS NULL
+                       COALESCE(blocked_reason,reason,CASE WHEN state='FAILED_UNSENT' AND quota IS NULL
                             THEN 'DISPATCH_TIMEOUT' END) AS reason,http_status,total_tokens,
                        UNIX_TIMESTAMP(created_at) AS created_epoch,UNIX_TIMESTAMP(updated_at) AS updated_epoch,summary
                 FROM evaluation_task LEFT JOIN evaluation_attempt USING(task_id)
+                LEFT JOIN evaluation_budget_task USING(task_id)
                 LEFT JOIN evaluation_measurement USING(task_id)
                 WHERE task_id=? AND owner_kind=? AND owner_id=?
                 """, (rs,row) -> {

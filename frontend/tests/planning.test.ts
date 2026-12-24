@@ -178,3 +178,21 @@ it('目录限流保留原测评，清除目录授权',async()=>{
     expect(request).toHaveBeenCalledTimes(1)
   } finally { sessionStorage.removeItem('rl.current') }
 })
+
+it('v2 depth trial excludes secrets and invalidates a late response on switching back',async()=>{
+  const {w,request,prepare,preview,model}=setup()
+  await prepare()
+  await model().setValue('alias')
+  await w.get('.depth').setValue('QUICK')
+  for (const key of ['requests','input','output','durationSeconds']) await w.get('[name='+key+']').setValue('5')
+  let resolve!:(r:Response)=>void
+  request.mockReturnValueOnce(new Promise(r=>resolve=r))
+  await preview()
+  const body=request.mock.calls[0]![1].body
+  expect(body).not.toContain('fake-key')
+  expect(JSON.parse(body)).toMatchObject({planVersion:2,depth:{mode:'QUICK'},budget:{requests:5,concurrency:1}})
+  await w.get('.depth').setValue('')
+  resolve(Response.json({}));await flushPromises()
+  expect(w.find('.summary').exists()).toBe(false)
+  expect(request).toHaveBeenCalledTimes(1)
+})

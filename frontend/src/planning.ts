@@ -22,6 +22,7 @@ export function directoryNotice(result: Directory) {
   return (notices[result.status] ?? notices[result.reason] ?? '目录不可用') + '，可手填模型。'
 }
 export const names:Record<string,string> = {
+  depth:'测评深度', count:'自定义数量', budget:'预算', requests:'次数', durationSeconds:'总时长', concurrency:'计划并发', amounts:'币种上限',
   currency:'币种', mode:'计价方式', perCall:'按次价', inputPrice:'输入价', outputPrice:'输出价',
   input:'预计输入', output:'预计输出', root:'根地址', model:'模型 ID', protocol:'协议',
   a:'A 端', b:'B 端', defaults:'默认用量', quote:'报价', rows:'分组',
@@ -49,8 +50,28 @@ function usage(values:{input:string, output:string}, label:string) {
   }
   return {input:count('input'),output:count('output')}
 }
+export function trial() {
+  return {mode:'',count:'',requests:'',input:'',output:'',durationSeconds:'',concurrency:'1',limited:false,
+    amounts:[{currency:'USD',amount:''}]}
+}
+function expand(t:ReturnType<typeof trial>) {
+  if (!t.mode) return {planVersion:1}
+  function number(value:string,path:string) {
+    if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw new Failure(400,0,path)
+    return Number(value)
+  }
+  const amounts:Record<string,string>=Object.create(null)
+  if (t.limited) for (const {currency,amount} of t.amounts) {
+    if (!/^[A-Z]{3}$/.test(currency) || currency in amounts) throw new Failure(400,0,'budget.amounts')
+    amounts[currency]=amount
+  }
+  return {planVersion:2,depth:{mode:t.mode,count:t.mode==='CUSTOM'?number(t.count,'depth.count'):undefined},
+    budget:{requests:number(t.requests,'budget.requests'),input:number(t.input,'budget.input'),
+      output:number(t.output,'budget.output'),durationSeconds:number(t.durationSeconds,'budget.durationSeconds'),
+      concurrency:number(t.concurrency,'budget.concurrency'),amounts:t.limited?amounts:undefined}}
+}
 export function payload(paired:boolean, ends:Record<Side,ReturnType<typeof target>>,
-                        defaults:{input:string,output:string}, rows:Row[], version:number) {
+                        defaults:{input:string,output:string}, rows:Row[], version:number,t=trial()) {
   function endpoint({root,protocol}:ReturnType<typeof target>) { return {root,protocol} }
   function item(c:Cell, path:string) {
     const quote = c.stale || !c.mode ? undefined : {
@@ -60,16 +81,16 @@ export function payload(paired:boolean, ends:Record<Side,ReturnType<typeof targe
     }
     return {model:c.model,...usage(c,path),quote}
   }
-  return JSON.stringify({planVersion:1,promptVersion:version,mode:paired?'PAIRED':'SINGLE',
+  return JSON.stringify({...expand(t),promptVersion:version,mode:paired?'PAIRED':'SINGLE',
     a:endpoint(ends.a),b:paired?endpoint(ends.b):undefined,defaults:usage(defaults,'defaults'),
     rows:rows.map((row,i)=>({a:item(row.a,'rows.'+i+'.a'),b:paired?item(row.b,'rows.'+i+'.b'):undefined}))})
 }
 export type Totals = { requests:number, input:number, output:number, missingInput:number, missingOutput:number,
   known:Record<string,string>, unknown:number }
-type Item = {side:Side,protocol:keyof typeof protocols,model:string,requests:number,outputLimit:number|null,
+type Item = {range?:{first:number,last:number,subtotal:string|null,missing:string[]},side:Side,protocol:keyof typeof protocols,model:string,requests:number,outputLimit:number|null,
   input:number|null,output:number|null,inheritedInput:boolean,inheritedOutput:boolean,
   quote:{mode:string|null,currency:string|null,perCall:string|null,inputPrice:string|null,outputPrice:string|null,
     amount:string|null,missing:string[]}}
-export type Preview = {planVersion:number,promptVersion:number,prompt:string,estimatedAt:string,
+export type Preview = {check?:{minimumSeconds:number,limits:{amounts:Record<string,string>,durationSeconds:number,concurrency:number},gaps:Record<string,string>},planVersion:number,promptVersion:number,prompt:string,estimatedAt:string,
   groups:{group:number,items:Item[],duplicate:boolean,sameTarget:boolean,summary:Totals}[],
   sides:Partial<Record<Side,Totals>>,total:Totals}

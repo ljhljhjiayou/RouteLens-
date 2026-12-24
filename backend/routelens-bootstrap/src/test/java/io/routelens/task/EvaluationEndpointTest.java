@@ -53,6 +53,16 @@ class EvaluationEndpointTest {
         var b=new Session(auth.getCookie("rl_browser"),new ObjectMapper().readTree(auth.getContentAsByteArray()).get("csrf").asText());
         when(directory.query(any(),any())).thenReturn(io.routelens.chat.ModelDirectory.Result.error("EMPTY"));
         String models=BODY.replace("\"version\":1,","").replace("\"model\":\"model:group\"","\"protocol\":\"CHAT\"");
+        var deep=new PlanPreviewTest().plan(1,false).put("planVersion",2);
+        deep.putObject("depth").put("mode","QUICK");
+        deep.putObject("budget").put("requests",5).put("input",0).put("output",0).put("durationSeconds",30)
+                .put("concurrency",1).putObject("amounts").put("USD","0");
+        String v2=deep.toString();
+        String full=v2+" ".repeat(65536-v2.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+        live.perform(write(b,"/plans/preview").content(full)).andExpect(status().isOk()).andExpect(jsonPath("$.total.requests").value(5));
+        live.perform(write(b,"/plans/preview").content(full+" ")).andExpect(status().isPayloadTooLarge());
+        live.perform(write(b,"/plans/preview").content(v2.replace("\"USD\":","\"USD\":\"1\",\"USD\":")))
+                .andExpect(status().isBadRequest());
         String plan=new PlanPreviewTest().plan(1,false).toString();
         for (String path:List.of("/models","/plans/preview")) {
             boolean discovery=path.equals("/models");
