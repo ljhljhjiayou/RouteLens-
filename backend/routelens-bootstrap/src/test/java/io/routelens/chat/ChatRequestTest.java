@@ -8,6 +8,28 @@ import static org.junit.jupiter.api.Assertions.*;
 import io.routelens.chat.ChatRequest.Scope;
 
 class ChatRequestTest {
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value=Protocol.class,names={"RESPONSES","MESSAGES"})
+    void nativeBody(Protocol p) throws Exception {
+        String root = "https://relay.example/tenant/v1/";
+        var s = new Scope("a","t",root,p);
+        var request = new ChatRequest(s,"m-v1/group","hello",true);
+        boolean responses = p == Protocol.RESPONSES;
+        assertEquals(root+(responses ? "responses" : "messages"),s.endpoint().toString());
+        String expected = responses ? """
+                {"model":"m-v1/group","stream":true,"input":"hello","store":false,"max_output_tokens":256}
+                """ : """
+                {"model":"m-v1/group","stream":true,"messages":[{"role":"user","content":"hello"}],"max_tokens":256}
+                """;
+        var mapper = new ObjectMapper();
+        assertEquals(mapper.readTree(expected),mapper.readTree(request.body()));
+        assertThrows(IllegalArgumentException.class, () -> new ChatRequest(s,"m","q"));
+        assertThrows(IllegalArgumentException.class, () -> new ChatRequest(s,"m","测".repeat(30000),true).validateSize());
+        assertThrows(IllegalArgumentException.class, () -> new Scope("a","b",root,null));
+        for (var endpoint : Protocol.values())
+            assertThrows(IllegalArgumentException.class, () -> new Scope("a","b",s.root()+endpoint.path,p));
+    }
+
     @org.junit.jupiter.api.Test void streamOptions() throws Exception {
         var scope = new ChatRequest.Scope("a","b","https://relay.example");
         var json = new com.fasterxml.jackson.databind.ObjectMapper();

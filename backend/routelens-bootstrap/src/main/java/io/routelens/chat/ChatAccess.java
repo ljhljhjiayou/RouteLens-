@@ -59,6 +59,7 @@ public final class ChatAccess implements AutoCloseable {
     public ChatResult execute(UUID id, ChatRequest request, java.util.function.Consumer<Measurement> progress) {
         long started = System.nanoTime();
         var meter = request != null && request.stream() ? sessions.apply(progress) : null;
+        if (meter != null) meter.evidence(Measurement.Evidence.initial(request.scope().protocol()));
         ChatResult result = attempt(id, request, meter);
         if (meter != null) {
             var summary = meter.finish(result);
@@ -134,12 +135,14 @@ public final class ChatAccess implements AutoCloseable {
             post.setHeader("Content-Length", Integer.toString(body.length));
             post.setEntity(new ByteArrayEntity(body, ContentType.APPLICATION_JSON));
             if (System.nanoTime() - start >= budget) throw new TimeoutException();
-            post.setHeader("Authorization", lease.authorize());
+            var protocol = req.scope().protocol();
+            if (protocol == Protocol.MESSAGES) post.setHeader("anthropic-version","2023-06-01");
+            post.setHeader(protocol.credentialHeader, lease.authorize());
             try {
                 if (meter != null) meter.start();
                 conn.sendRequestHeader(post);
             } finally {
-                post.removeHeaders("Authorization");
+                post.removeHeaders(protocol.credentialHeader);
             }
             conn.sendRequestEntity(post);
             conn.flush();
@@ -157,6 +160,8 @@ public final class ChatAccess implements AutoCloseable {
             conn.receiveResponseEntity(response);
             var entity = response.getEntity();
             if (entity == null) return new ChatResult(RECEIVED, PROTOCOL, status, null);
+            if (protocol != Protocol.CHAT)
+                return new NativeStream(req,meter,lease).read(entity.getContent(),MAX_BYTES);
             if (req.stream())
                 return new StreamResponse(meter,lease::contaminated,lease::checkDelta,req.model()).read(entity.getContent(),MAX_BYTES);
             byte[] data = entity.getContent().readNBytes(MAX_BYTES + 1);

@@ -2,8 +2,6 @@ package io.routelens.chat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.*;
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.util.function.Predicate;
 import static io.routelens.chat.ChatResult.Reason.*;
 import static io.routelens.chat.ChatResult.State.*;
@@ -13,10 +11,9 @@ final class StreamResponse {
     private final Predicate<String> contaminated;
     private final String requested;
     private final StringBuilder text = new StringBuilder();
-    private final StringBuilder data = new StringBuilder();
     private String model, finish;
     private final Predicate<String> checkDelta;
-    private boolean error, visible, unsafe;
+    private boolean visible, unsafe;
 
     StreamResponse(ObservationSession meter, Predicate<String> contaminated, Predicate<String> checkDelta, String requested) {
         this.meter = meter;
@@ -30,43 +27,7 @@ final class StreamResponse {
     }
 
     ChatResult read(InputStream in, int limit) throws IOException {
-        var line = new ByteArrayOutputStream();
-        boolean cr = false, first = true;
-        // Only HttpCore buffers input. Never prefetch the next batch before dispatching a delimiter.
-        for (int size=0;;size++) {
-            int c;
-            try { c = in.read(); }
-            catch (java.net.SocketTimeoutException timeout) { throw timeout; }
-            catch (IOException broken) { return new ChatResult(UNKNOWN,INCOMPLETE_STREAM,200,null); }
-            if (c == -1) return new ChatResult(UNKNOWN,size == 0 ? EMPTY_BODY : INCOMPLETE_STREAM,200,null);
-            if (size >= limit) return new ChatResult(UNKNOWN,TOO_LARGE,200,null);
-            if (cr && c == '\n') { cr = false; continue; }
-            cr = c == '\r';
-            if (!cr && c != '\n') { line.write(c); continue; }
-            try {
-                String value = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(line.toByteArray())).toString();
-                if (first && value.startsWith("\uFEFF")) value = value.substring(1);
-                first = false;
-                line.reset();
-                if (value.isEmpty()) {
-                    if (error) return failed(SERVER);
-                    if (!data.isEmpty()) {
-                        var result = dispatch(data.toString().strip());
-                        if (result != null) return result;
-                        data.setLength(0);
-                    }
-                } else {
-                    int colon = value.indexOf(':');
-                    String field = colon < 0 ? value : value.substring(0,colon);
-                    String content = colon < 0 ? "" : value.substring(colon+1);
-                    if (content.startsWith(" ")) content = content.substring(1);
-                    if (field.equals("data")) data.append(content).append('\n');
-                    if (field.equals("event")) error = content.equals("error");
-                }
-            } catch (IOException invalid) {
-                return failed(PROTOCOL);
-            }
-        }
+        return SseReader.read(in,limit,(event,payload) -> event.equals("error") ? failed(SERVER) : dispatch(payload));
     }
 
     private ChatResult dispatch(String payload) throws IOException {

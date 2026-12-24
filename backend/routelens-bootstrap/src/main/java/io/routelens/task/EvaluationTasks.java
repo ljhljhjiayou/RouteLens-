@@ -89,7 +89,7 @@ public final class EvaluationTasks {
                 VALUES (?,?,?,?,?,?,?,?)
                 """, id, kind(p.owner()), identity(p.owner()), p.key().toString(), digest, p.version(),
                 p.limit(), p.limit() == 0 ? "LIMIT_REACHED" : "QUEUED");
-        if (p.stream()) progress.accepted(id,p.limit()==0);
+        if (p.stream()) progress.accepted(id,p.limit()==0,p.protocol());
         if (p.limit() == 0) return;
         var req = p.request(id);
         long expires = clock.getAsLong() + Duration.ofMinutes(5).toNanos();

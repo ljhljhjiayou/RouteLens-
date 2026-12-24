@@ -50,7 +50,7 @@ class EvaluationEndpointTest {
         mvc.perform(local(get(BASE+"/tasks/"+id))).andExpect(status().isUnauthorized());
         mvc.perform(local(get(BASE+"/session")).header("Origin","https://other.example")).andExpect(status().isForbidden());
         mvc.perform(write(new Session(a.cookie(),b.csrf()),"/tasks").content(BODY)).andExpect(status().isForbidden());
-        for (String extra:List.of("owner","scenario","secret")) {
+        for (String extra:List.of("owner","scenario","secret","protocol")) {
             mvc.perform(write(a,"/tasks").content(BODY.replace("{","{\""+extra+"\":\"x\",")))
                     .andExpect(status().isBadRequest());
         }
@@ -60,6 +60,7 @@ class EvaluationEndpointTest {
         when(tasks.submit(any(),any())).thenAnswer(call -> {
             TaskPlan plan=call.getArgument(0);
             assertEquals("model:group",plan.model());
+            assertEquals(io.routelens.chat.Protocol.CHAT,plan.protocol());
             assertTrue(plan.stream());
             assertEquals(1,plan.limit());
             assertEquals(EvaluationEndpoint.PROMPT,plan.text());

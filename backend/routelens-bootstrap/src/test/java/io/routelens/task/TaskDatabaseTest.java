@@ -85,6 +85,30 @@ class TaskDatabaseTest {
         for (var marker : List.of(owner,plan.root(),"fixture","m:v1","fixture-key")) assertFalse(json.contains(marker));
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value=Protocol.class,names={"RESPONSES","MESSAGES"})
+    void protocolRecovery(Protocol protocol) throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var old = Measurement.missing("PENDING");
+        assertFalse(mapper.writeValueAsString(old).contains("evidence"));
+        assertEquals(old,TaskProgress.decode(mapper.writeValueAsString(old)));
+        var p = new TaskPlan(owner,plan.key(),plan.root(),"m","fixture",1,1,true,protocol);
+        var id = tasks.submit(p,"fixture-key".toCharArray());
+        assertEquals(id,tasks.submit(p,null));
+        for (var other : Protocol.values()) if (other != protocol)
+            assertThrows(IllegalArgumentException.class,() -> tasks.submit(
+                    new TaskPlan(owner,plan.key(),plan.root(),"m","fixture",1,1,true,other),null));
+        var zero = tasks.submit(new TaskPlan(owner,UUID.randomUUID(),plan.root(),"m","fixture",1,0,true,protocol),null);
+        assertEquals(protocol,tasks.query(owner,zero).orElseThrow().measurement().evidence().protocol());
+        var restarted = new EvaluationTasks(pool,chat,clock::get);
+        assertTrue(new TaskWorker(restarted).consume(id.toString()));
+        var report = restarted.snapshot(owner,id).orElseThrow().report();
+        assertEquals("NEED_AUTH",report.state());
+        assertEquals(protocol,report.measurement().evidence().protocol());
+        verify(chat,never()).execute(any(),any(),any());
+        tasks.clear();
+    }
+
     @Test void milestones() throws Exception {
         var zero = stream(0);
         assertEquals(2,count("progress",zero.toString()));

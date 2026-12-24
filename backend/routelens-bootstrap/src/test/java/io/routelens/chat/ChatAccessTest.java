@@ -36,6 +36,8 @@ class ChatAccessTest {
     final CountDownLatch received = new CountDownLatch(1);
     volatile int status = 200;
     volatile String body = SUCCESS, location, echo;
+    volatile Protocol protocol = Protocol.CHAT;
+    volatile String firstChunk = ChatAccessTest.FIRST_TEXT;
     volatile boolean hang, disconnect, stream, delayed;
     static final String FIRST_TEXT = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"abc\"}}]}\n\n";
     static final String LAST_TEXT = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"12345\"},\"finish_reason\":\"stop\"}]}\n\n";
@@ -90,9 +92,16 @@ class ChatAccessTest {
             try (x) {
                 hits.incrementAndGet();
                 var payload = new String(x.getRequestBody().readAllBytes(),UTF_8);
+                var h = x.getRequestHeaders();
+                boolean auth = protocol == Protocol.MESSAGES
+                        ? List.of(secret).equals(h.get("x-api-key")) && !h.containsKey("Authorization")
+                            && List.of("2023-06-01").equals(h.get("anthropic-version"))
+                        : List.of("Bearer "+secret).equals(h.get("Authorization"))
+                            && !h.containsKey("x-api-key") && !h.containsKey("anthropic-version");
                 valid.set(x.getRequestMethod().equals("POST")
-                        && x.getRequestURI().toString().equals("/tenant/v1/chat/completions")
-                        && x.getRequestHeaders().get("Authorization").equals(List.of("Bearer " + secret))
+                        && x.getRequestURI().toString().equals("/tenant/v1"+protocol.path) && auth
+                        && (protocol == Protocol.CHAT || ChatResponse.JSON.readTree(payload).equals(
+                            ChatResponse.JSON.readTree(new ChatRequest(scope,"original","private-prompt",true).body())))
                         && !payload.contains(secret) && payload.contains("private-prompt"));
                 received.countDown();
                 if (hang) {
@@ -110,7 +119,7 @@ class ChatAccessTest {
                         x.getResponseBody().write(": keepalive\n\n".getBytes(UTF_8));
                         x.getResponseBody().flush();
                         Thread.sleep(700);
-                        x.getResponseBody().write(FIRST_TEXT.getBytes(UTF_8));
+                        x.getResponseBody().write(firstChunk.getBytes(UTF_8));
                         x.getResponseBody().flush();
                         Thread.sleep(500);
                     } catch (InterruptedException interrupted) { return; }
@@ -207,7 +216,7 @@ class ChatAccessTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings={"timing","usage","both-error","both-eof","extra","reversed"})
+    @org.junit.jupiter.params.provider.ValueSource(strings={"timing","usage","both-error","both-eof","extra","reversed","RESPONSES","MESSAGES"})
     void observerFaults(String mode, CapturedOutput output) {
         stream = true;
         boolean both = mode.startsWith("both");
@@ -217,6 +226,12 @@ class ChatAccessTest {
             default -> END;
         };
         var audit = new ObservationSessionTest.Recorder();
+        if (mode.equals("RESPONSES") || mode.equals("MESSAGES")) {
+            var p = Protocol.valueOf(mode);
+            select(p);
+            body = ProtocolSamples.start(p)+ProtocolSamples.text(p,"abc12345")+ProtocolSamples.close(p)+ProtocolSamples.end(p);
+            mode = "usage";
+        }
         var time = new ProtocolObserver<TimingObserver.Timing>() {
             final TimingObserver delegate = new TimingObserver();
             boolean failed;
@@ -244,9 +259,10 @@ class ChatAccessTest {
                 return new UsageObserver.Flags(false,false);
             }
         };
+        String fault = mode;
         sessions = progress -> new ObservationSession(System::nanoTime,progress,
-                both || mode.equals("timing") ? time : new TimingObserver(),
-                both || mode.equals("usage") ? usage : new UsageObserver(),mode.equals("reversed"),audit);
+                both || fault.equals("timing") ? time : new TimingObserver(),
+                both || fault.equals("usage") ? usage : new UsageObserver(),fault.equals("reversed"),audit);
         var r = streamed();
         assertEquals(1,hits.get());
         assertEquals(mode.equals("both-eof") ? UNKNOWN : RECEIVED,r.state());
@@ -300,6 +316,69 @@ class ChatAccessTest {
         assertEquals(expected,hits.get());
         assertEquals(expected,resolutions.get());
         assertFalse(output.getAll().contains(secret.substring(10,20)));
+    }
+
+    void select(Protocol p) {
+        protocol = p;
+        stream = true;
+        scope = new Scope(scope.owner(),scope.task(),scope.root()+"/",p);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value=Protocol.class,names={"RESPONSES","MESSAGES"})
+    void nativeSuccess(Protocol p) {
+        select(p);
+        body = ProtocolSamples.start(p)+ProtocolSamples.text(p,"abc12345")+ProtocolSamples.close(p)+ProtocolSamples.end(p);
+        var result = streamed();
+        assertTrue(valid.get());
+        assertEquals(OK,result.reason());
+        assertEquals("abc12345",result.answer().text());
+        assertEquals("returned",result.answer().returnedModel());
+        assertEquals("original",result.answer().requestedModel());
+        assertEquals(13L,result.answer().completionTokens());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "RESPONSES,EMPTY_BODY,true","MESSAGES,EMPTY_BODY,true",
+            "RESPONSES,TIMEOUT,true","MESSAGES,TIMEOUT,true",
+            "RESPONSES,CANCELLED,true","MESSAGES,CANCELLED,true",
+            "RESPONSES,TOO_LARGE,true","MESSAGES,TOO_LARGE,true",
+            "RESPONSES,UNSAFE,false","MESSAGES,UNSAFE,false",
+            "RESPONSES,UNSAFE,true","MESSAGES,UNSAFE,true",
+            "RESPONSES,RESPONSE_FAILED,false","MESSAGES,TRUNCATED,false"})
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="RL_TASK_IT",matches="true")
+    void nativeFailure(Protocol p,ChatResult.Reason reason,boolean held,CapturedOutput output) throws Exception {
+        select(p);
+        var cancel = new AtomicReference<Runnable>();
+        var audit = new ObservationSessionTest.Recorder() {
+            @Override public void observe(ProtocolEvent event) {
+                super.observe(event);
+                if (reason == CANCELLED && event instanceof ProtocolEvent.VisibleText) cancel.get().run();
+            }
+        };
+        sessions = progress -> new ObservationSession(System::nanoTime,progress,
+                new TimingObserver(),new UsageObserver(),false,audit);
+        stallAfterBody = reason == TIMEOUT || reason == CANCELLED;
+        String start = ProtocolSamples.start(p);
+        String end = ProtocolSamples.close(p)+ProtocolSamples.end(p);
+        body = switch (reason) {
+            case EMPTY_BODY -> "";
+            case TOO_LARGE -> "x".repeat(1048577);
+            case UNSAFE -> start+ProtocolSamples.text(p,secret.substring(0,10))
+                    +ProtocolSamples.text(p,secret.substring(10,20))+ProtocolSamples.text(p,secret.substring(20))
+                    +(held ? "" : end);
+            case RESPONSE_FAILED -> start+ProtocolSamples.text(p,"abc")+ProtocolSamples.response("failed","");
+            case TRUNCATED -> start+ProtocolSamples.text(p,"abc")+end.replace("end_turn","max_tokens");
+            default -> start+ProtocolSamples.text(p,"abc");
+        };
+        io.routelens.task.StreamingFlow.verifyNative(client,scope.root(),secret,p,reason.name(),held,cancel::set);
+        assertEquals(1,hits.get());
+        assertTrue(valid.get());
+        assertEquals(1,audit.events.stream().filter(ProtocolEvent.Terminal.class::isInstance).count());
+        String evidence = output.getAll()+audit.events;
+        for (String marker : List.of(secret.substring(0,10),secret.substring(10,20),secret.substring(20),scope.root(),"private-prompt"))
+            assertFalse(evidence.contains(marker));
     }
 
     @Test void streamSuccess() {
@@ -367,17 +446,21 @@ class ChatAccessTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    @org.junit.jupiter.params.provider.CsvSource({"CHAT,false","CHAT,true","RESPONSES,false","RESPONSES,true","MESSAGES,false","MESSAGES,true"})
     @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="RL_TASK_IT",matches="true")
     @Timeout(90)
-    void streamFlow(boolean interrupted, CapturedOutput output) throws Exception {
+    void streamFlow(Protocol p,boolean interrupted, CapturedOutput output) throws Exception {
         stream=true;
         delayed=true;
-        body=LAST_TEXT.replace("12345","12345-SENTINEL")+USAGE+(interrupted ? "" : END);
+        if (p != Protocol.CHAT) {
+            select(p);
+            firstChunk = ProtocolSamples.start(p)+ProtocolSamples.text(p,"abc");
+            body = ProtocolSamples.text(p,"12345-SENTINEL")+ProtocolSamples.close(p)+(interrupted ? "" : ProtocolSamples.end(p));
+        } else body=LAST_TEXT.replace("12345","12345-SENTINEL")+USAGE+(interrupted ? "" : END);
         var audit = new ObservationSessionTest.Recorder();
         sessions = progress -> new ObservationSession(System::nanoTime,progress,
                 new TimingObserver(),new UsageObserver(),false,audit);
-        var markers=io.routelens.task.StreamingFlow.verify(client,scope.root(),secret,interrupted);
+        var markers=io.routelens.task.StreamingFlow.verify(client,scope.root(),secret,interrupted,p);
         assertTrue(valid.get());
         assertEquals(1,audit.events.stream().filter(ProtocolEvent.Terminal.class::isInstance).count());
         assertEquals(1,audit.events.stream().filter(ProtocolEvent.Started.class::isInstance).count());

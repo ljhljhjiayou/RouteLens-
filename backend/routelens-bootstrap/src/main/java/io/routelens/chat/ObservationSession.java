@@ -46,6 +46,8 @@ final class ObservationSession {
     private final Slot<UsageObserver.Flags> flags;
     private final List<Slot<?>> slots = new ArrayList<>();
     private Usage usage = Usage.MISSING;
+    private Measurement.Evidence evidence;
+    void evidence(Measurement.Evidence value) { if (result == null) evidence = value; }
     private long start, arrival;
     private int batch;
     private boolean started, textSeen;
@@ -105,7 +107,7 @@ final class ObservationSession {
 
     Measurement finish(ChatResult outcome) {
         if (result != null) return result;
-        if (!started) return result = Measurement.missing(outcome.reason().name());
+        if (!started) return result = Measurement.missing(outcome.reason().name()).withEvidence(evidence);
         long end = outcome.reason() == ChatResult.Reason.OK ? arrival : clock.getAsLong() - start;
         emit(new Terminal(outcome.state(),outcome.reason(),end));
         return result = summarize(outcome.reason().name(),end);
@@ -130,6 +132,6 @@ final class ObservationSession {
                 reason == null ? (t.count()-t.initial())*1e9/(t.last()-t.first()) : null,reason,
                 completion,reasoning,nonText,conflict,
                 tokenReason == null ? completion*1e9/t.last() : null,tokenReason,
-                completion == null ? null : "UPSTREAM_COMPLETION_END_TO_LAST_TEXT");
+                completion == null ? null : "UPSTREAM_COMPLETION_END_TO_LAST_TEXT").withEvidence(evidence);
     }
 }

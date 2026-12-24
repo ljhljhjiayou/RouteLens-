@@ -12,7 +12,8 @@ public record ChatRequest(Scope scope, String model, String text, boolean stream
     }
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    public record Scope(String owner, String task, String root) {
+    public record Scope(String owner, String task, String root, Protocol protocol) {
+        public Scope(String owner, String task, String root) { this(owner,task,root,Protocol.CHAT); }
         public Scope {
             require(valid(owner) && valid(task) && valid(root) && root.length() <= 2048);
             URI uri;
@@ -32,7 +33,10 @@ public record ChatRequest(Scope scope, String model, String text, boolean stream
             for (String suffix : List.of(".local", ".internal", ".localhost", ".home.arpa", ".localdomain", ".lan"))
                 require(!host.endsWith(suffix));
             path = path.replaceFirst("/$", "");
-            require(!path.toLowerCase(Locale.ROOT).endsWith("/chat/completions"));
+            require(protocol != null);
+            for (var p : Protocol.values())
+                if (protocol != Protocol.CHAT || p == Protocol.CHAT)
+                    require(!path.toLowerCase(Locale.ROOT).endsWith(p.path));
             if (!path.isEmpty()) {
                 for (String segment : path.substring(1).split("/", -1))
                     require(segment.matches("[a-zA-Z0-9._~-]+") && !segment.equals(".") && !segment.equals(".."));
@@ -40,11 +44,12 @@ public record ChatRequest(Scope scope, String model, String text, boolean stream
             root = "https://" + host + (port < 0 || port == 443 ? "" : ":" + port) + path;
         }
 
-        URI endpoint() { return URI.create(root + "/chat/completions"); }
+        URI endpoint() { return URI.create(root + protocol.path); }
         @Override public String toString() { return "Scope[private]"; }
     }
 
     public ChatRequest {
+        require(scope != null && (stream || scope.protocol() == Protocol.CHAT));
         require(scope != null && valid(model) && valid(text) && model.length() <= 65536 && text.length() <= 65536);
     }
 
@@ -52,9 +57,23 @@ public record ChatRequest(Scope scope, String model, String text, boolean stream
 
     byte[] body() {
         try {
-            var payload = new java.util.HashMap<String,Object>(Map.of("model", model, "stream", stream,
-                    "messages", List.of(Map.of("role", "user", "content", text))));
-            if (stream) payload.put("stream_options", Map.of("include_usage",true));
+            var messages = List.of(Map.of("role","user","content",text));
+            var payload = new java.util.HashMap<String,Object>(Map.of("model",model,"stream",stream));
+            switch (scope.protocol()) {
+                case CHAT -> {
+                    payload.put("messages",messages);
+                    if (stream) payload.put("stream_options",Map.of("include_usage",true));
+                }
+                case RESPONSES -> {
+                    payload.put("input",text);
+                    payload.put("store",false);
+                    payload.put("max_output_tokens",256);
+                }
+                case MESSAGES -> {
+                    payload.put("messages",messages);
+                    payload.put("max_tokens",256);
+                }
+            }
             byte[] data = JSON.writeValueAsBytes(payload);
             require(data.length <= 65536);
             return data;

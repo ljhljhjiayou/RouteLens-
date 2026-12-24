@@ -99,10 +99,16 @@ final class Grants {
             check();
             if (sent) throw new IllegalStateException();
             sent = true;
-            return "Bearer " + new String(key);
+            return scope.protocol() == Protocol.MESSAGES ? new String(key) : "Bearer " + new String(key);
         }
 
         synchronized boolean echoed() { return echoed; }
+
+        synchronized boolean responseEcho(String value) {
+            boolean found = contaminated(value);
+            echoed |= found;
+            return found;
+        }
 
         // Carry only the matched prefix length across decoded content deltas.
         synchronized boolean checkDelta(String value) {

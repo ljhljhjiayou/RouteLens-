@@ -32,9 +32,10 @@ final class TaskProgress {
         catch (Exception invalid) { throw new IllegalStateException("Invalid measurement"); }
     }
 
-    void accepted(String id, boolean zero) {
+    void accepted(String id, boolean zero, io.routelens.chat.Protocol protocol) {
         db.update("INSERT INTO evaluation_measurement(task_id,summary) VALUES (?,?)",
-                id,encode(Measurement.missing(zero ? "LIMIT_REACHED" : "PENDING")));
+                id,encode(Measurement.missing(zero ? "LIMIT_REACHED" : "PENDING")
+                        .withEvidence(Measurement.Evidence.initial(protocol))));
         append(id,1,"accepted",null);
         if (zero) append(id,2,"terminal",null);
     }
@@ -71,6 +72,7 @@ final class TaskProgress {
                     prior.completionTokens(),prior.reasoningTokens(),prior.nonText(),prior.conflict(),
                     null,"UNRESOLVED",prior.tokenSource());
         }
+        if (next.evidence() == null) next = next.withEvidence(prior.evidence());
         int seq = kinds.size();
         if (next.firstByteNs()!=null && !kinds.contains("first_byte"))
             append(id,++seq,"first_byte",next.firstByteNs());

@@ -60,7 +60,7 @@ java -jar backend/routelens-bootstrap/target/routelens-bootstrap-0.1.0-SNAPSHOT.
 
 ## V0.2 流式测量
 
-TaskPlan 最后一位 stream 默认 false。显式 true 时仅请求一次，要求 stream_options.include_usage，拒绝后不回退。计时从写请求前开始，排除排队、建连与握手。firstByteNs 为首次读取到解密响应数据的相对纳秒数，firstTextNs 为首个完整有效正文事件的相对时间。按 Unicode 码点排除空白、控制、格式字符。
+Chat 计划的 stream 默认 false。显式 true 时仅请求一次，要求 stream_options.include_usage，拒绝后不回退。计时从写请求前开始，排除排队、建连与握手。firstByteNs 为首次读取到解密响应数据的相对纳秒数，firstTextNs 为首个完整有效正文事件的相对时间。按 Unicode 码点排除空白、控制、格式字符。
 
 示例中首字节 100 ms、首批正文 800 ms 共 3 字、末批 1300 ms 新增 5 字、1600 ms 结束。字符速度为 5 ÷ 0.5 = 10 字符/秒。若上游自报 13 个完成 Token 且明确零思考、无其他非文本或计数冲突，端到端估算为 13 ÷ 1.3 = 10 Token/秒，包含首段等待。单批、零间隔或失败时两项均空。用量证据不足只留空 Token 速度。非流式标记不适用。
 
@@ -71,6 +71,19 @@ TaskPlan 最后一位 stream 默认 false。显式 true 时仅请求一次，要
 任务快照只提供 taskId、state、events、cursor 与终态 report。阶段时间 elapsedNs 和 measurement 中 firstByteNs、firstTextNs、lastTextNs、endNs 均是从首次写请求前起算的相对纳秒，页面除以 1,000,000 展示毫秒。created、updated 是任务时间。report 的 httpStatus、reason、totalTokens 分别为已知上游状态、受控原因和声明总用量。limit、used、occupied 为次数，UNKNOWN 保留一次待核实，不能据此推算账单。
 
 measurement 提供 version、characters、firstCharacters、batches、charactersPerSecond、completionTokens、reasoningTokens、nonText、conflict、estimatedTokensPerSecond、tokenSource。characterReason 和 tokenReason 解释缺失值，如 SINGLE_BATCH、ZERO_INTERVAL、NO_USAGE、CONFLICT、NON_TEXT_OR_UNKNOWN。NO_VISIBLE_TEXT 表示完整结束但没有正文，EMPTY_BODY 表示零字节 EOF，INCOMPLETE_STREAM 表示输出未正常结束。失败不计算速度，空值不补零。报告不保存原始线路、密钥、提示词或回答。
+
+## 内部单轮流式任务（3.2）
+
+可信调用方在 TaskPlan 末尾显式传入 Protocol.RESPONSES 或 Protocol.MESSAGES，stream 必须为 true。同一所有者和幂等键不能切换协议。旧构造器和浏览器入口固定 Chat，免费演示不切换协议。示例根地址为 https://relay.example/tenant/v1，版本路径由调用方提供。以下两种模式均限制输出为 256 Token，无自动重试、工具执行或续轮。
+
+| 协议 | POST 路径和认证 | 单轮请求示例 | 样本判读 |
+| --- | --- | --- | --- |
+| Responses | /tenant/v1/responses，Authorization Bearer | `{"model":"m","input":"hello","stream":true,"store":false,"max_output_tokens":256}` | 只计正文增量，整次成功需 response.completed。输入 10 含缓存 4，输出 13，总计 23 |
+| Messages | /tenant/v1/messages，x-api-key 与 anthropic-version 2023-06-01 | `{"model":"m","messages":[{"role":"user","content":"hello"}],"stream":true,"max_tokens":256}` | 正常停止原因与 message_stop 同时需要。输入 10、创建缓存 2、读取缓存 3 合计 15，累计输出 1→5→5→13 取 13。未知思考量时不估算 Token 速度 |
+
+ProtocolSamples 提供两套合成事件，NativeStreamTest 使用可控时钟核对正文和计数。Responses 纯文本样本在 800 ms 和 1300 ms 收到正文，明确推理为零时估算为 10 Token/秒。Messages 仅初始计数或未收到 message_stop 时保留部分证据，不能当作最终输出。两种协议都不能用 [DONE] 替代整次终态。
+
+部署时先验证旧 Chat JSON 及带可选 evidence 的测量摘要均可读，再开放内部新计划。evidence 记录协议、输入分项、最近输出快照和是否有最终输出，缺扩展沿用 Chat。未决流只保留部分证据。回退先关闭新协议受理并排空在途任务，保留兼容读取能力，未决任务禁止以 Chat 重放。无需改表或重建队列。构建前请确认未占用运行中的 JAR，或复制父及两个模块的 pom.xml 和 src 到独立目录执行 clean verify。
 
 ## V0.2 任务模式
 
@@ -116,4 +129,4 @@ $env:RL_TASK_IT = 'true'
 mvn -f backend/pom.xml clean verify
 ```
 
-确认 TaskDatabaseTest 和 ChatAccessTest.queuedCall 实际执行，无失败或跳过。RL_TASK_IT 只启用测试，应用运行请另开终端使用上文三个配置和 RL_TASKS_ENABLED。测试通过后用原项目名 stop。默认构建跳过需要独立环境的用例。
+确认 TaskDatabaseTest 及 ChatAccessTest 的 queuedCall、reportFlow、streamFlow、nativeFailure 实际执行，无失败或跳过。RL_TASK_IT 只启用测试，应用运行请另开终端使用上文三个配置和 RL_TASKS_ENABLED。测试通过后用原项目名 stop。默认构建跳过需要独立环境的用例。

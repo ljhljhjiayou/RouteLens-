@@ -11,7 +11,10 @@ public final class TaskFlowTest {
     @org.junit.jupiter.api.Test void legacyDigest() {
         var plan = new TaskPlan("guest:a",UUID.randomUUID(),"https://relay.example","m","x");
         assertEquals("d731bc27460fc0bcd32707ce28c2605e4df3cf524c716b23e444f31b7777595b",plan.digest());
-        assertNotEquals(plan.digest(),new TaskPlan(plan.owner(),plan.key(),plan.root(),"m","x",1,1,true).digest());
+        var stream = new TaskPlan(plan.owner(),plan.key(),plan.root(),"m","x",1,1,true);
+        assertEquals("fcaaf83ab5cf54387f7a7066af7aa600d79126805987fc480b35e0fbf28ef4f6",stream.digest());
+        assertEquals(stream.digest(),new TaskPlan(plan.owner(),plan.key(),plan.root(),"m","x",1,1,true,
+                io.routelens.chat.Protocol.CHAT).digest());
     }
 
     public static void verifyFlow(ChatAccess client, String root, String marker) throws Exception {

@@ -17,6 +17,8 @@ class GrantsTest {
         assertArrayEquals(new char[key.length],key);
         assertThrows(IllegalStateException.class, () -> grants.register(scope,"x".toCharArray()));
         for (var other : new Scope[]{
+                new Scope("user:1","x",scope.root(),Protocol.RESPONSES),
+                new Scope("user:1","x",scope.root(),Protocol.MESSAGES),
                 new Scope("guest:1","x",scope.root()),new Scope("user:1","y",scope.root()),
                 new Scope("user:1","x","https://other.example/v1"),
                 new Scope("user:1","x","https://relay.example:444/v1"),
