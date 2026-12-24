@@ -53,7 +53,7 @@ class ChatAccessTest {
         var tool = Path.of(System.getProperty("java.home"),"bin","keytool");
         var process = new ProcessBuilder(tool.toString(), "-genkeypair","-alias","fixture","-keyalg","EC",
                 "-keystore",store.toString(),"-storetype","PKCS12","-storepass","fixture",
-                "-dname","CN=relay.example","-ext","SAN=dns:relay.example","-validity","1")
+                "-dname","CN=relay.example","-ext","SAN=dns:relay.example,dns:a.relay.example,dns:b.relay.example","-validity","1")
                 .redirectErrorStream(true).start();
         assertTrue(process.waitFor(20,TimeUnit.SECONDS));
         assertEquals(0,process.exitValue());

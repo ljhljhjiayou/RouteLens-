@@ -13,7 +13,7 @@ export type Snapshot = { taskId: string, state: string, events: Stage[], cursor:
 export type Intent = { key: string, taskId?: string, cursor: number }
 
 export class Failure extends Error {
-  constructor(readonly status: number, readonly delay = 0) { super('请求未完成') }
+  constructor(readonly status: number, readonly delay = 0, readonly field?: string) { super('请求未完成') }
 }
 
 export async function api<T>(path: string, signal: AbortSignal, key?: string, csrf?: string, body?: string, base = ''): Promise<T> {
@@ -29,7 +29,10 @@ export async function api<T>(path: string, signal: AbortSignal, key?: string, cs
   })
   body = undefined
   const response = await request
-  if (!response.ok) throw new Failure(response.status, Number(response.headers.get('Retry-After')) || 0)
+  if (!response.ok) {
+    const detail = path === 'plans/preview' ? await response.json().catch(() => null) : null
+    throw new Failure(response.status, Number(response.headers.get('Retry-After')) || 0, detail?.field)
+  }
   return response.json()
 }
 

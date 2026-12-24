@@ -21,7 +21,8 @@ export function evaluationProxy(live: number, demo: number) {
     const match = /^\/__rl\/(demo|live)(\/api\/.*)$/.exec(url)
     const path = match?.[2]
     const post = req.method === 'POST'
-    if (!path || !(post ? write.test(path) : req.method === 'GET' && read.test(path))) return fail(404)
+    const plan = match?.[1] === 'live' && (path === '/api/evaluation/models' || path === '/api/evaluation/plans/preview')
+    if (!path || !(post ? plan || write.test(path) : req.method === 'GET' && read.test(path))) return fail(404)
 
     // Validate the browser-facing origin before translating it to the fixed local service.
     const h = req.headers

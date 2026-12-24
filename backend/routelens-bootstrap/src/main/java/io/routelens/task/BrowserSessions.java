@@ -5,6 +5,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
 final class BrowserSessions {
+    static final long LIFETIME=TimeUnit.MINUTES.toNanos(30);
     static final class Identity {
         final String owner = "guest:" + UUID.randomUUID();
         final String csrf = UUID.randomUUID().toString();
@@ -19,7 +20,7 @@ final class BrowserSessions {
 
     synchronized Identity get(String id) {
         long now=clock.getAsLong();
-        sessions.values().removeIf(value -> now-value.started >= TimeUnit.MINUTES.toNanos(30));
+        sessions.values().removeIf(value -> now-value.started >= LIFETIME);
         return sessions.get(id);
     }
 

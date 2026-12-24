@@ -1,0 +1,18 @@
+.bench .switcher { margin:-12px 0 22px; }
+.bench .switcher button { width:auto; margin:0; }
+.planner { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; line-height:1.6; }
+.planner .toolbar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.planner .toolbar h2 { margin:0 auto 0 0; }
+.planner .toolbar label { flex:1; min-width:140px; }
+.planner .toolbar button { width:auto; padding:10px 16px; margin:0; }
+.planner .toolbar label + button { align-self:end; }
+.planner .toolbar button.preview { flex:1; }
+.planner .toolbar button.secondary:disabled { color:#627979; background:#eff3f3; }
+.planner details { margin-top:18px; }
+.planner summary { color:var(--teal); font-weight:650; cursor:pointer; }
+.planner .candidates { max-height:225px; overflow:auto; }
+.planner bdi { white-space:pre-wrap; }
+.planner .summary { border-top:4px solid var(--teal); font-variant-numeric:tabular-nums; }
+.planner .summary h2 { margin:8px 0 12px; }
+.planner .summary h3 { margin-bottom:6px; }
+.planner .columns .columns { gap:10px; }

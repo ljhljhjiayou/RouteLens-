@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch, nextTick } from 'vue'
+import PlanEditor from '../PlanEditor.vue'
 import { useEvaluation } from '../useEvaluation'
 import { describe, explain, ms } from '../evaluation'
 import '../styles/evaluation.css'
@@ -7,6 +8,12 @@ import '../styles/evaluation.css'
 const props = defineProps<{ mode?: 'live' | 'demo' }>()
 const { session, snapshot, intent, root, model, secret, scenario, confirmed, busy, offline, message,
   demo, errors, invalid, submit, observe, reset } = useEvaluation(props.mode)
+const planning = ref(false)
+function switchView() {
+  secret.value = ''
+  confirmed.value = false
+  planning.value = !planning.value
+}
 const report = computed(() => snapshot.value?.report)
 const metrics = computed(() => report.value?.measurement)
 const heading = ref<HTMLElement>()
@@ -24,18 +31,23 @@ function again() { touched.value={}; reset() }
 <template>
   <div class="bench">
     <div class="intro">
-      <div><small>ROUTELENS　/　CHAT COMPLETIONS</small><h1>单次线路测评</h1></div>
+      <div><small>ROUTELENS　/　{{ planning ? 'PLAN' : 'CHAT COMPLETIONS' }}</small><h1>{{ planning ? '模型与费用预览' : '单次线路测评' }}</h1></div>
       <span v-if="session" class="mode">{{ demo ? '模拟演示 · 不产生模型费用' : '真实线路 · 可能产生费用' }}</span>
     </div>
+    <nav v-if="session && !demo && !offline" class="switcher">
+      <button type="button" class="secondary" @click="switchView">{{ planning ? '退出计划并清空草稿 · 返回单次测评' : '批量与双端计划 · 手填预览无需密钥' }}</button>
+      <p v-if="planning && intent">原单次任务仍保留，可返回查看进度。</p>
+    </nav>
     <section v-if="offline || !session" class="panel" role="status">
       <h2>{{ message }}</h2>
       <p v-if="offline && mode">请确认{{ mode === 'demo' ? '免费演示' : '真实测评' }}服务已启动，允许浏览器会话存储后刷新页面。也可以切换到另一种模式。</p>
       <p v-else-if="offline">按演示指南启动免费演示，或在本机启用任务、进度和测评服务后，从后端同源地址打开 /evaluate。请允许会话存储。</p>
       <RouterLink to="/">返回首页</RouterLink>
     </section>
+    <PlanEditor v-else-if="planning && !demo" :session="session" :base="mode ? '/__rl/live' : ''" />
     <div v-else class="columns">
       <div>
-        <form v-if="!intent" class="panel" autocomplete="off" @submit.prevent="submit">
+        <form v-if="!intent" class="panel" autocomplete="off" @submit.prevent="submit" @keydown.enter="!demo && ($event.target as HTMLElement).tagName==='INPUT' && $event.preventDefault()">
           <h2>{{ demo ? '选择演示场景' : '填写线路信息' }}</h2>
           <label v-if="demo">模拟上游
             <select v-model="scenario"><option v-for="(name,id) in samples" :key="id" :value="id">{{ name }}</option></select>

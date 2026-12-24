@@ -6,6 +6,8 @@ import { healthMiddleware, host, ports } from './local/health'
 export default defineConfig(({ command, mode, isPreview }) => {
   const local = command === 'serve' && mode === 'integration' && !isPreview ? ports() : null
   return {
+    // Vue 共享块名可能带 .vue，后端只提供单扩展名的静态文件。
+    build: { rollupOptions: { output: { chunkFileNames: 'assets/chunk-[hash].js' } } },
     plugins: [vue(), {
       name: 'routelens-local-evaluation',
       configureServer(server) {

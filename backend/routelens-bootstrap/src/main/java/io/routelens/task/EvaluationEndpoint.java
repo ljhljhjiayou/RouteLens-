@@ -41,6 +41,47 @@ final class EvaluationEndpoint {
         this.fixture=fixture;
     }
 
+    private DirectoryGate directory;
+
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void directory(io.routelens.chat.ModelDirectory client) {
+        directory=new DirectoryGate(System::nanoTime,client);
+    }
+
+    @ExceptionHandler(PlanPreview.Invalid.class)
+    ResponseEntity<Map<String,String>> invalid(PlanPreview.Invalid invalid) {
+        return ResponseEntity.status(invalid.status).cacheControl(CacheControl.noStore()).body(Map.of("field",invalid.field));
+    }
+
+    private JsonNode planningBody(HttpServletRequest req) throws IOException {
+        if (fixture.isPresent()) throw new Rejected(404);
+        byte[] bytes=req.getInputStream().readNBytes(65537);
+        try {
+            if (bytes.length>65536) throw new Rejected(413);
+            return JSON.readTree(bytes);
+        } finally { Arrays.fill(bytes,(byte)0); }
+    }
+
+    @PostMapping("/plans/preview")
+    PlanPreview.Result preview(HttpServletRequest req,HttpServletResponse res) throws IOException {
+        identity(req,res,false);
+        return PlanPreview.preview(planningBody(req),java.time.Instant.now());
+    }
+
+    @PostMapping("/models")
+    io.routelens.chat.ModelDirectory.Result models(HttpServletRequest req,HttpServletResponse res) throws IOException {
+        var who=identity(req,res,false);
+        var body=planningBody(req);
+        var id=key(req);
+        PlanPreview.fields(body,"directory","root","protocol","confirmed","secret");
+        if (!body.path("confirmed").isBoolean() || !body.get("confirmed").booleanValue()) throw new Rejected(400);
+        var scope=PlanPreview.target(body,"directory",who.owner,id.toString());
+        String secret=field(body,"secret");
+        if (!secret.matches("[!-~]{1,8192}") || scope.root().contains(secret)) throw new Rejected(400);
+        if (directory==null) throw new Rejected(503);
+        return directory.fetch(who,id,scope,secret.toCharArray());
+    }
+
     private static class Rejected extends RuntimeException {
         final int status;
         Rejected(int status) { this.status=status; }

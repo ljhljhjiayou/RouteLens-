@@ -1,0 +1,34 @@
+package io.routelens.task;
+
+import io.routelens.chat.PlanningRelay;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import java.nio.file.*;
+import java.util.concurrent.TimeUnit;
+
+/** Explicit test launcher. Never register the user demo Fixture here. */
+@EnabledIfEnvironmentVariable(named="RL_TASK_IT",matches="true")
+public class PlanningLauncher {
+    @Test void run(@TempDir Path directory) throws Exception {
+        var stop=Path.of("target","stop-planning");
+        if (Files.exists(stop)) throw new IllegalStateException("Stale stop marker");
+        try (var relay=new PlanningRelay(directory,19131,19132)) {
+            relay.a.scenario(System.getenv().getOrDefault("RL_TEST_A","ok"));
+            relay.b.scenario(System.getenv().getOrDefault("RL_TEST_B","missing"));
+            try (var app=new SpringApplicationBuilder(EvaluationDemo.Server.class)
+                    .initializers(ctx -> {
+                        ctx.getBeanFactory().registerSingleton("chatAccess",relay.chat);
+                        ctx.getBeanFactory().registerSingleton("modelDirectory",relay.directory);
+                    })
+                    .run("--server.address=127.0.0.1","--server.port=18083","--rl.tasks.enabled=true",
+                            "--rl.progress.enabled=true","--rl.evaluation.enabled=true")) {
+                System.out.println("PLANNING READY");
+                long deadline=System.nanoTime()+TimeUnit.MINUTES.toNanos(30);
+                while (!Files.exists(stop) && System.nanoTime()<deadline) Thread.sleep(500);
+                Files.deleteIfExists(stop);
+            }
+        }
+    }
+}

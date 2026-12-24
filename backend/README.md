@@ -1,5 +1,18 @@
 # RouteLens 后端
 
+## 本机计划预览（3.3）
+
+单端 1–5 行，双端逐行配对，最多 10 项。预览不需要凭据，不查 DNS、不派发。按次填币种与单价，按百万 Token 填币种、两项单价和两项预计用量。每格可覆盖默认用量，零值有效。A 每次 0.02 USD，B 每百万输入 2、输出 8 USD，输入 1000、输出 200 时，B 为 0.0036 USD，合计 0.0236 USD。缺必需字段整项未知，分币种列已知小计。手填估算不含缓存、倍率或目录查询费用，无实际费用封顶。Chat 未设显式输出上限，另两协议为 256。
+
+本机真实模式使用同源会话、X-RouteLens、X-CSRF 和 JSON POST。下例只说明结构，地址及凭据为合成样本。
+
+- /api/evaluation/models 另带新 UUID 的 Idempotency-Key，示例 `{"root":"https://relay.example/v1","protocol":"CHAT","secret":"fixture-only","confirmed":true}`。确认后仅向对应端 GET /models 一次，凭据不复用。目录可能被站点记录或计费。成功例 `{"status":"AVAILABLE","reason":"OK","ids":["m"],"partial":false}`。PARTIAL 仅展示部分，EMPTY、INVALID、UNAVAILABLE、UNSAFE 分别为空、无效、访问失败和敏感回显，可直接手填。首页最多 200 项，10 秒总时限，1 MiB 上限。每会话 2、全局 8 并发。会话内最多记录 256 次意图、进程 4096 次，满时 429。重复 ID 返回 IN_PROGRESS 或 ALREADY_HANDLED，不恢复旧结果；改目标或协议 409。重新查询需重新授权并生成新 ID。
+- /api/evaluation/plans/preview 示例 `{"planVersion":1,"promptVersion":1,"mode":"SINGLE","a":{"root":"https://relay.example/v1","protocol":"CHAT"},"rows":[{"a":{"model":"m"}}]}`。结果 total.requests 为 1、total.unknown 为 1，known 为空。仅接受 64 KiB 内的请求，预览不表示模型可调用。
+
+前端和后端应配套更新。旧服务不支持新入口时，页面提示检查版本，不要改投单次执行。无需迁移数据库。回退时先撤下计划页面和两个代理路径，再撤后端新接口，核对单次 Chat 和原免费演示。合成环境与浏览器步骤见[开发验收指南](../docs/evaluation-demo.md#33-开发验收专用双端环境)。
+
+## 构建
+
 在仓库根目录执行以下命令。使用 JDK 21、Maven 3.9.4 或更高版本，首次构建需要访问 Maven 仓库。通过 `mvn -version` 确认 Maven 使用 Java 21，开发验证环境为 Temurin 21.0.11 和 Maven 3.9.4。若版本不符，请检查 JAVA_HOME。
 
 | 工程 | 职责 |

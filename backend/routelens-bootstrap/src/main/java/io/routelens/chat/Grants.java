@@ -110,6 +110,8 @@ final class Grants {
             return found;
         }
 
+        synchronized void resetBoundary() { matched=0; }
+
         // Carry only the matched prefix length across decoded content deltas.
         synchronized boolean checkDelta(String value) {
             check();

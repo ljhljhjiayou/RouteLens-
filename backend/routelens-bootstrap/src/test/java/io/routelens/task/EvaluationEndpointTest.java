@@ -43,6 +43,38 @@ class EvaluationEndpointTest {
                 .header("Idempotency-Key",key).contentType("application/json");
     }
 
+    @Test void planning() throws Exception {
+        var a=session();
+        var directory=mock(io.routelens.chat.ModelDirectory.class);
+        var endpoint=new EvaluationEndpoint(tasks,progress,Optional.empty());
+        endpoint.directory(directory);
+        var live=MockMvcBuilders.standaloneSetup(endpoint).build();
+        var auth=live.perform(local(get(BASE+"/session"))).andReturn().getResponse();
+        var b=new Session(auth.getCookie("rl_browser"),new ObjectMapper().readTree(auth.getContentAsByteArray()).get("csrf").asText());
+        when(directory.query(any(),any())).thenReturn(io.routelens.chat.ModelDirectory.Result.error("EMPTY"));
+        String models=BODY.replace("\"version\":1,","").replace("\"model\":\"model:group\"","\"protocol\":\"CHAT\"");
+        String plan=new PlanPreviewTest().plan(1,false).toString();
+        for (String path:List.of("/models","/plans/preview")) {
+            boolean discovery=path.equals("/models");
+            String raw=discovery?models:plan;
+            String exact=raw+" ".repeat(65536-raw.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+            live.perform(write(a,path).content(raw)).andExpect(status().isUnauthorized());
+            live.perform(write(new Session(b.cookie(),"wrong"),path).content(raw)).andExpect(status().isForbidden());
+            live.perform(write(b,path).content(exact+" ")).andExpect(status().isPayloadTooLarge());
+            live.perform(write(b,path).content(exact).with(r->{r.removeHeader("Content-Length");return r;}))
+                    .andExpect(status().isOk());
+            for (String extra:List.of("owner","total","confirmed","unknown"))
+                live.perform(write(b,path).content(raw.replaceFirst("\\{","{\""+extra+"\":true,")))
+                        .andExpect(status().isBadRequest());
+        }
+        live.perform(write(b,"/models").content(models)).andExpect(jsonPath("$.status").value("ALREADY_HANDLED"));
+        verify(directory).query(any(),any());
+        for (String extra:List.of("secret","model","taskId"))
+            live.perform(write(b,"/plans/preview").content(plan.replace("\"model\":","\""+extra+"\":\"x\",\"model\":")))
+                    .andExpect(status().isBadRequest());
+        verifyNoInteractions(tasks,progress);
+    }
+
     @Test void access() throws Exception {
         var a=session();
         var b=session();
@@ -119,5 +151,59 @@ class EvaluationEndpointTest {
         assertNotNull(sessions.get(cookie));
         time[0]=TimeUnit.MINUTES.toNanos(30);
         assertNull(sessions.get(cookie));
+    }
+
+    private List<String> ledger(org.springframework.jdbc.core.JdbcTemplate db) {
+        var counts=new ArrayList<String>();
+        for (String table:List.of("task","attempt","outbox","measurement","progress"))
+            counts.add(db.queryForObject("SELECT COUNT(*) FROM evaluation_"+table,String.class));
+        counts.addAll(db.queryForList("SELECT CONCAT(quota,COUNT(*)) FROM evaluation_attempt GROUP BY quota ORDER BY quota",String.class));
+        counts.add(db.queryForObject("SELECT COALESCE(SUM(sends),0) FROM evaluation_outbox",String.class));
+        return counts;
+    }
+
+    @Test @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="RL_TASK_IT",matches="true")
+    void planningIsolation(@TempDir Path tmp) throws Exception {
+        try (var relay=new io.routelens.chat.PlanningRelay(tmp,0,0);
+             var pool=new TaskConfiguration().taskDatabase(new org.springframework.core.env.StandardEnvironment())) {
+            var db=new org.springframework.jdbc.core.JdbcTemplate(pool);
+            var real=new EvaluationTasks(pool,relay.chat,System::nanoTime);
+            try (var runtime=new TaskRuntime(real,Integer.parseInt(System.getenv("RL_TASK_MQ_PORT")))) {
+                var endpoint=new EvaluationEndpoint(real,progress,Optional.empty());
+                endpoint.directory(relay.directory);
+                var live=MockMvcBuilders.standaloneSetup(endpoint).build();
+                var auth=live.perform(local(get(BASE+"/session"))).andReturn().getResponse();
+                var s=new Session(auth.getCookie("rl_browser"),new ObjectMapper().readTree(auth.getContentAsByteArray()).get("csrf").asText());
+                var before=ledger(db);
+                var plan=new PlanPreviewTest().plan(5,true);
+                for (int i=0;i<2;i++) {
+                    live.perform(write(s,"/plans/preview").content(plan.toString())).andExpect(status().isOk());
+                    plan.withObject("/rows/0/a/quote").put("currency","USD").put("mode","PER_CALL").put("perCall","1");
+                }
+                live.perform(write(s,"/plans/preview").content("{}")).andExpect(status().isBadRequest());
+                assertEquals(0,relay.dnsCalls.get());
+                String task=BODY.replace("https://relay.example/v1",relay.a.root).replace("dummy-marker",relay.KEY);
+                String models=task.replace("\"version\":1,","").replace("\"model\":\"model:group\"","\"protocol\":\"CHAT\"");
+                for (String state:List.of("AVAILABLE","ALREADY_HANDLED"))
+                    live.perform(write(s,"/models").content(models)).andExpect(jsonPath("$.status").value(state));
+                assertEquals(before,ledger(db));
+                assertEquals(1,relay.a.gets.get());
+                assertEquals(0,relay.a.posts.get()+relay.b.posts.get()+relay.b.gets.get());
+                verify(relay.chat,never()).register(any(),any());
+                String id=null;
+                for (int i=0;i<2;i++) {
+                    var res=live.perform(write(s,"/tasks").content(task)).andExpect(status().is2xxSuccessful()).andReturn().getResponse();
+                    String next=new ObjectMapper().readTree(res.getContentAsByteArray()).get("taskId").asText();
+                    if (id!=null) assertEquals(id,next);
+                    id=next;
+                }
+                for(int i=0;i<200;i++) {
+                    if ("SUCCEEDED".equals(db.queryForObject("SELECT state FROM evaluation_task WHERE task_id=?",String.class,id))) break;
+                    Thread.sleep(100);
+                }
+                assertEquals("SUCCEEDED",db.queryForObject("SELECT state FROM evaluation_task WHERE task_id=?",String.class,id));
+                assertEquals(1,relay.a.posts.get());
+            }
+        }
     }
 }

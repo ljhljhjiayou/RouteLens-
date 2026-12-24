@@ -21,7 +21,7 @@ import io.routelens.chat.ChatResult.Reason;
 public final class ChatAccess implements AutoCloseable {
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(ChatAccess.class);
     private static final int MAX_BYTES = 1024 * 1024;
-    private static final Http1Config HTTP = Http1Config.custom()
+    static final Http1Config HTTP = Http1Config.custom()
             .setMaxHeaderCount(64).setMaxLineLength(8192).build();
     private final ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(2,
             Thread.ofPlatform().daemon().name("chat-timer-",0).factory());
@@ -115,17 +115,10 @@ public final class ChatAccess implements AutoCloseable {
             var pinned = new InetSocketAddress(address, port);
             lease.attach(tcp);
             failure = CONNECTION;
-            tcp.connect(pinned, 5000);
-            if (!matches(tcp, pinned)) return new ChatResult(UNSENT, TARGET, null, null);
+            connect(tcp,pinned);
             failure = TLS;
-            var socket = (SSLSocket) tls.createSocket(tcp, host, port, true);
-            var parameters = socket.getSSLParameters();
-            parameters.setEndpointIdentificationAlgorithm("HTTPS");
-            socket.setSSLParameters(parameters);
-            socket.setSoTimeout(5000);
-            socket.startHandshake();
-            if (!matches(socket, pinned)) return new ChatResult(UNSENT, TARGET, null, null);
-            socket.setSoTimeout(10000);
+            var socket = secure(tls,tcp,pinned,host);
+            if (socket==null) return new ChatResult(UNSENT, TARGET, null, null);
             failure = CONNECTION;
             var conn = new DefaultBHttpClientConnectionFactory(HTTP, null).createConnection(meter == null ? socket : new MeteredSocket(socket,meter));
             var post = new HttpPost(endpoint);
@@ -168,6 +161,8 @@ public final class ChatAccess implements AutoCloseable {
             if (data.length > MAX_BYTES) return new ChatResult(UNKNOWN, TOO_LARGE, status, null);
             // Closing the underlying TCP socket also aborts unread bodies without draining them.
             return ChatResponse.decode(req, data, lease);
+        } catch (WrongPeer mismatch) {
+            failure = TARGET;
         } catch (SocketTimeoutException | TimeoutException timeout) {
             failure = TIMEOUT;
         } catch (InterruptedException interrupted) {
@@ -177,6 +172,25 @@ public final class ChatAccess implements AutoCloseable {
             // Never propagate provider exceptions or protocol bytes outside this boundary.
         }
         return new ChatResult(lease.sent() ? UNKNOWN : UNSENT, failure, status, null);
+    }
+
+    static void connect(Socket tcp, InetSocketAddress pinned) throws IOException {
+        tcp.connect(pinned,5000);
+        if (!matches(tcp,pinned)) throw new WrongPeer();
+    }
+
+    static class WrongPeer extends IOException {}
+
+    static SSLSocket secure(SSLSocketFactory tls,Socket tcp,InetSocketAddress pinned,String host) throws IOException {
+        var socket=(SSLSocket)tls.createSocket(tcp,host,pinned.getPort(),true);
+        var parameters=socket.getSSLParameters();
+        parameters.setEndpointIdentificationAlgorithm("HTTPS");
+        socket.setSSLParameters(parameters);
+        socket.setSoTimeout(5000);
+        socket.startHandshake();
+        if (!matches(socket,pinned)) return null;
+        socket.setSoTimeout(10000);
+        return socket;
     }
 
     static boolean matches(Socket socket, InetSocketAddress expected) {

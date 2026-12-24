@@ -10,13 +10,13 @@ const mode = computed(() => {
 })
 const choices = [
   { id: 'demo', name: '免费演示', cost: '无需密钥 · 不计费', detail: '用模拟数据体验正常响应、无有效正文、零字节和输出中断，查看各场景的进度与报告。' },
-  { id: 'live', name: '真实测评', cost: '需要 API Key · 可能计费', detail: '填写 API 根地址、模型和临时密钥。确认后最多发起一次请求，测量首字节、首段文本和输出速度。' },
+  { id: 'live', name: '真实测评', cost: '手填预览无需密钥 · 联网可能计费', detail: '可手填模型预览批量与双端费用。查询目录和单次 Chat 各需临时密钥及单独确认，计划不会执行。' },
 ]
 </script>
 
 <template>
   <div v-if="!mode" class="bench">
-    <div class="intro"><div><small>ROUTELENS　/　单次线路测评</small><h1>选择测评模式</h1></div></div>
+    <div class="intro"><div><small>ROUTELENS　/　线路测评</small><h1>选择测评模式</h1></div></div>
     <div class="columns">
       <RouterLink v-for="item in choices" :key="item.id" :to="'/evaluate/' + item.id" class="panel choice">
         <small :class="item.id">{{ item.cost }}</small>

@@ -90,3 +90,23 @@ node deploy/middleware/ctl.mjs stop rlform24
 首次全新建卷时 Proxy 曾因系统主题尚未可用而退出，待 Broker 就绪后恢复。保留卷按上述顺序完整停启并复测通过。
 
 回归覆盖前端 29 项测试与生产构建、后端默认构建（73 项执行，18 项按条件跳过）、启用 RL_TASK_IT 后的 97 项测试（无跳过）及直连和 Vite 健康代理。测试 JVM 预加载 Mockito 5.17.0，日志写入构建目录。StreamingFlow 核对队列消息仅有任务号与版本、无自定义属性，使用合成密钥、订阅凭证、提示词和回答标记核查数据库、SSE 与报告。扫描 16 份测试输出、演示和客户端日志，未检出测试敏感标记或未捕获异常。全程没有向商业模型发送请求。
+
+## 3.3 开发验收专用双端环境
+
+用户免费演示仍只有原四个场景。计划测试启动器位于测试源码，仅在独立测试环境运行。按上文准备独立中间件和测试环境变量（含 RL_TASK_IT），使用空闲的 18083、19131、19132 端口。与 EvaluationDemo 或集成测试使用同一隔离库和队列时必须先停止前一个进程，禁止同时消费。若需同时打开前端两种模式，分别使用独立的中间件项目和端口。
+
+从仓库根目录执行。先在 frontend 运行 npm run build，以下启动器同时支持后端直连静态页。
+
+```powershell
+$env:RL_EVALUATION_DIST=(Resolve-Path frontend/dist).Path
+$env:RL_TEST_A='ok'
+$env:RL_TEST_B='missing'
+mvn -f backend/pom.xml test "-Dtest=PlanningLauncher" "-Dsurefire.failIfNoSpecifiedTests=false" "-DargLine=-javaagent:$HOME/.m2/repository/org/mockito/mockito-core/5.17.0/mockito-core-5.17.0.jar"
+```
+
+等待 PLANNING READY。访问 http://127.0.0.1:18083/evaluate 或在 frontend 的新终端设置 `$env:RL_LIVE_PORT='18083'` 后运行 `npm run dev -- --host 127.0.0.1`，从 /evaluate/live 进入计划区。确认是测试启动器，禁止输入商业密钥。只允许两个根地址 https://a.relay.example:19131/tenant/v1 和 https://b.relay.example:19132/tenant/v1，合成测试值为 `fixture-only`。
+
+1. 直接手填并预览，控制台无 FIXTURE 请求。改为双端，A 选 Responses、B 选 Messages，分别授权查询。A 返回五项，B 返回 404。两端各一次 GET，POST 为零。查询后密钥框清空。
+2. 搜索 Foo 并保留两种大小写别名，补足 A 五行，B 手填五个不同别名。第一组 A 按次 0.02 USD，B 每百万输入 2、输出 8 USD，预计 1000 和 200 Token。验证首组 0.0236 USD、全计划十次、八项未知。重排、改价、预览、刷新均不应增加调用次数。检查会话存储无草稿及密钥，切模式不提交任务。
+3. 回到单次测评，使用 A 测试地址、合成值与任意测试模型，确认后立即切换计划，再返回查看报告。只应新增一次 POST。仅保留端别、方法、计数和断言结果，禁止导出带请求体的网络记录。
+4. 从根目录用 `New-Item -ItemType File backend/routelens-bootstrap/target/stop-planning` 正常退出。修改 RL_TEST_A 或 RL_TEST_B 后重新启动可选 ok、missing、auth、slow、partial、echo，分别覆盖正常、无目录、认证、超时、部分与回显。仅启动器读取场景，无浏览器控制接口。每次启动重置计数。关闭本轮前端及独立中间件，勿删除用户数据。

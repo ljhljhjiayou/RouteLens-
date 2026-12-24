@@ -17,7 +17,8 @@ it('仅允许本机同源和固定测评路径，隔离模式、Cookie 及来源
     res.setHeader('Set-Cookie','rl_browser=test; Path=/api/evaluation; HttpOnly; SameSite=Strict')
     res.end([req.url,req.headers.origin,req.headers.cookie,req.headers['x-csrf']].join('|'))
   })
-  const live = createServer((_,res) => res.end('live'))
+  const live = createServer((req,res) => res.end(req.method==='POST'
+    ? [req.headers['idempotency-key'],req.headers.authorization,req.headers.cookie].join('|') : 'live'))
   const front = createServer()
   try {
     const port = await start(demo)
@@ -37,6 +38,14 @@ it('仅允许本机同源和固定测评路径，隔离模式、Cookie 及来源
     }
     const saved = await fetch(base+'tasks',{method:'POST',headers:{origin,'x-csrf':'test',cookie:'other=x; rl_browser=y'}})
     expect(await saved.text()).toBe('/api/evaluation/tasks|http://127.0.0.1:'+port+'|rl_browser=y|test')
+    for (const path of ['models','plans/preview']) {
+      const options = {method:'POST',headers:{origin,'idempotency-key':'test',authorization:'blocked',cookie:'rl_browser=x; other=y'}}
+      const url = base.replace('/demo/','/live/') + path
+      expect(await (await fetch(url,options)).text()).toBe('test||rl_browser=x')
+      expect((await fetch(base+path,options)).status).toBe(404)
+      expect((await fetch(url+'?bad',options)).status).toBe(404)
+      expect((await fetch(url,{...options,headers:{origin,forwarded:'bad'}})).status).toBe(403)
+    }
     demo.close()
     demo.closeAllConnections()
     expect((await fetch(base+'session')).status).toBe(502)
