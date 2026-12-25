@@ -47,7 +47,48 @@ export function useEvaluation(base: string) {
     secret.value = ''
     confirmed.value = false
   }
+  const cancelling = ref(false), cancelNotice = ref('')
+  const canCancel = computed(() => {
+    const row = snapshot.value
+    return !!row && row.taskId === intent.value?.taskId && !row.report &&
+      ['QUEUED','CLAIMED'].includes(row.state) &&
+      !row.events.some(e => ['sending','first_byte','first_text','terminal'].includes(e.kind))
+  })
+  async function cancel() {
+    const id = intent.value?.taskId
+    if (!id || !session.value || !canCancel.value || cancelling.value) return
+    const signal = controller.signal
+    cancelling.value = true
+    cancelNotice.value = ''
+    let result: Snapshot | undefined
+    try {
+      const reply = await api<Snapshot>('tasks/'+id+'/cancel',signal,undefined,session.value.csrf)
+      if (reply.taskId === id && Array.isArray(reply.events) && Number.isInteger(reply.cursor)
+          && (reply.report?.measurement || reply.state === 'SENDING')) result = reply
+    } catch (error) {
+      if (signal.aborted) return
+      if (error instanceof Failure && [401,403].includes(error.status) && canCancel.value) {
+        stop()
+        controller = new AbortController()
+        cancelling.value = busy.value = false
+        snapshot.value = undefined
+        cancelNotice.value = '取消未确认，任务可能仍在执行。'
+        message.value = apiError[error.status]!
+        return
+      }
+      // 回执丢失或服务版本不匹配时，只查原任务。
+    }
+    if (signal.aborted) return
+    cancelling.value = false
+    if (!canCancel.value) return
+    if (!result) cancelNotice.value = '取消未确认，任务可能仍在执行并产生费用，请核对原任务。'
+    stop()
+    controller = new AbortController()
+    await observe(result)
+  }
   function reset() {
+    cancelling.value = false
+    cancelNotice.value = ''
     stop()
     controller = new AbortController()
     sessionStorage.removeItem(storage)
@@ -90,6 +131,7 @@ export function useEvaluation(base: string) {
             current.cursor = event.seq
             save(current)
           }, base)
+          if (signal.aborted) return
           message.value = '正在核对结果'
           next = await api<Snapshot>('tasks/'+row.taskId, signal)
           if (next.taskId !== row.taskId || !next.report) throw new Failure(0)
@@ -182,5 +224,5 @@ export function useEvaluation(base: string) {
     } catch { offline.value=true;message.value='本机测评服务不可用' }
   })
   onUnmounted(stop)
-  return {session,snapshot,intent,root,model,secret,confirmed,busy,offline,message,errors,invalid,submit,observe,reset}
+  return {cancel,canCancel,cancelling,cancelNotice,session,snapshot,intent,root,model,secret,confirmed,busy,offline,message,errors,invalid,submit,observe,reset}
 }

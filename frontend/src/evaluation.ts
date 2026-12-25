@@ -21,6 +21,7 @@ export class CapacityRejected extends Failure {}
 export function phase(row: Snapshot) {
   if (row.report) return ''
   const kinds = new Set(row.events.map(e => e.kind))
+  if (kinds.has('terminal')) return '正在核对结果'
   if (kinds.has('first_text')) return '已收到首段有效文本'
   if (kinds.has('first_byte')) return '已收到首字节'
   if (kinds.has('sending') || row.state === 'SENDING') return '准备发送'
@@ -90,9 +91,10 @@ export async function follow(id: string, cursor: number, csrf: string, signal: A
     if (!response.ok || !response.body) throw new Failure(response.status, Number(response.headers.get('Retry-After')) || 0)
     for await (const row of stages(response.body)) {
       if (row.seq <= cursor) continue
-      if (row.seq !== cursor + 1 || row.kind === 'terminal') return
+      if (row.seq !== cursor + 1) return
       cursor = row.seq
       accept(row)
+      if (row.kind === 'terminal') return
     }
   }
 }
@@ -102,6 +104,7 @@ export function ms(value: number | null) {
 }
 
 export function describe(state: string, reason: string | null) {
+  if (state === 'CANCELLED') return '测评已取消，未发送'
   if (state === 'SUCCEEDED') return '测评成功'
   if (reason === 'NO_VISIBLE_TEXT') return '无有效正文'
   if (reason === 'EMPTY_BODY') return '空响应，结果待核实'

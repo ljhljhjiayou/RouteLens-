@@ -228,7 +228,9 @@ it('排队、断线和旧快照不会覆盖已确认阶段',async()=>{
       stream.enqueue(new TextEncoder().encode('id:'+seq+'\nevent:'+kind+'\ndata:{}\n\n'))
       await flushPromises()
     }
+    expect(view.text()).toContain('取消测评')
     await push(2,'sending')
+    expect(view.text()).not.toContain('取消测评')
     expect(view.text()).toContain('准备发送')
     await push(3,'first_byte')
     stream.close()
@@ -265,4 +267,58 @@ it.each(['snapshot','subscription'])('%s 限流只读恢复，上游 429 保留�
     expect(sessionStorage.getItem('rl.current')).toContain(taskId)
     expect(request.mock.calls.some(c=>c[0].endsWith('/tasks'))).toBe(false)
   } finally { vi.useRealTimers() }
+})
+
+it.each(['cancel','lost','sending','expired','late'])('跟踪中取消，%s 不重发',async mode=>{
+  const queued = {taskId,state:'QUEUED',cursor:1,events:[],report:null}
+  const done = {...row,state:'CANCELLED',report:{...row.report,reason:'CANCELLED',used:0}}
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(session))
+    .mockResolvedValueOnce(Response.json(queued)).mockImplementationOnce(()=>new Promise(()=>{}))
+  let finish!: (r:Response)=>void
+  fetcher.mockImplementationOnce(()=>new Promise<Response>(resolve=>{finish=resolve}))
+    .mockResolvedValueOnce(mode==='expired'?new Response(null,{status:401}):Response.json(done))
+  vi.stubGlobal('fetch',fetcher)
+  sessionStorage.setItem('rl.current',JSON.stringify({key:taskId,taskId,cursor:1}))
+  const {view}=await page()
+  const button=view.findAll('button').find(b=>b.text()==='取消测评')!
+  await Promise.all([button.trigger('click'),button.trigger('click')])
+  expect(fetcher.mock.calls[3]![0]).toBe('/api/evaluation/tasks/'+taskId+'/cancel')
+  expect(fetcher.mock.calls[3]![1].headers['X-CSRF']).toBe('csrf')
+  if (mode==='late') view.unmount()
+  finish(mode==='expired'||mode==='lost'?new Response(null,{status:mode==='lost'?503:401}):
+    Response.json(mode==='sending'?{...queued,state:'SENDING'}:done))
+  await flushPromises()
+  if (mode==='late') expect(fetcher).toHaveBeenCalledTimes(4)
+  else if (mode==='expired') {
+    expect(view.text()).toContain('临时身份已失效')
+    expect(fetcher).toHaveBeenCalledTimes(4)
+  }
+  else if (mode==='sending') expect(view.text()).toContain('可能产生费用')
+  else expect(view.text()).toContain('测评已取消，未发送')
+  expect(fetcher.mock.calls.filter(c=>c[0].endsWith('/cancel'))).toHaveLength(1)
+  expect(fetcher.mock.calls.some(c=>c[0].endsWith('/tasks'))).toBe(false)
+  expect(describe('UNKNOWN','CANCELLED')).toBe('结果待核实')
+})
+
+it('只有提交键时只查单，收到终态立即隐藏取消并等待报告',async()=>{
+  sessionStorage.setItem('rl.current',JSON.stringify({key:taskId,cursor:0}))
+  let lookup!: (r:Response)=>void
+  let stream!: ReadableStreamDefaultController<Uint8Array>
+  const fetcher=vi.fn().mockResolvedValueOnce(Response.json(session))
+    .mockImplementationOnce(()=>new Promise<Response>(resolve=>{lookup=resolve}))
+    .mockResolvedValueOnce(Response.json({token:'once'}))
+    .mockImplementationOnce(()=>new Response(new ReadableStream<Uint8Array>({start(c){stream=c}})))
+    .mockImplementationOnce(()=>new Promise(()=>{}))
+  vi.stubGlobal('fetch',fetcher)
+  const {view}=await page()
+  expect(view.text()).not.toContain('取消测评')
+  expect(fetcher.mock.calls[1]![0]).toContain('/submission')
+  lookup(Response.json({taskId,cursor:1,state:'CLAIMED',events:[],report:null}))
+  await flushPromises()
+  expect(view.text()).toContain('取消测评')
+  stream.enqueue(new TextEncoder().encode('id:2\nevent:terminal\ndata:{}\n\n'))
+  await flushPromises()
+  expect(view.text()).not.toMatch(/取消测评|已进入发送流程|已取消，未发送/)
+  expect(view.text()).toContain('正在核对结果')
+  expect(fetcher.mock.calls.at(-1)![0]).toBe('/api/evaluation/tasks/'+taskId)
 })

@@ -55,7 +55,7 @@ final class TaskQueue implements AutoCloseable, TaskOutbox.Sender {
         return pull(invisibility,item -> {});
     }
 
-    private Delivery pull(Duration invisibility, Consumer<MessageView> inspect) throws Exception {
+    Delivery pull(Duration invisibility, Consumer<MessageView> inspect) throws Exception {
         var batch = consumer.receive(1,invisibility);
         if (batch.isEmpty()) return null;
         var item = batch.getFirst();

@@ -47,3 +47,13 @@ Docker Desktop 的 Linux 环境本次可用约 7.56 GiB。五个常驻容器采�
 升级前停止受理并排空在途任务，备份业务库。V002 保留测量和进度，V003 增加 evaluation_budget、evaluation_budget_task、evaluation_budget_addition。启动要求完整版本 1、2、3 和 app 的查询、插入、更新权限，沿用 routelens 库授权。升级前在隔离库验证从空库和旧备份升级、重复执行 tasks 及历史查询。旧包只识别 1、2。仅在切换前无新业务写入时可恢复已核验的旧备份再启旧包，否则停止受理、保留新库并使用兼容修复版本。禁止删除版本登记或重放任务。
 
 宿主机业务消费要求独立 Proxy 使用 CLUSTER 模式及请求端口。升级内嵌 Proxy 部署时，先用原项目名 stop 再 up，保留 .env 与原卷。容器探针访问 proxy:8081，宿主机访问 127.0.0.1 的 MQ_PORT。TCP 可达但客户端超时时检查是否仍在使用内嵌 Proxy 并返回容器 IP。独立 Proxy 增加一个 JVM，请用 docker stats 评估本机资源。
+
+## 可选的单实例任务补偿
+
+默认不启用。用原 Admin 与 JOB_TOKEN，只有内部网络的 recovery 执行器处理 rlReconcile。它不映射端口、不接触业务库或模型密钥。保持 rl-check / rlNoop 独立且停止周期调度。不要给非可信人员 Admin 或共享目录写权限。
+
+1. 在独立项目完成上面的 up、tasks 和工具构建。在本目录建专用空目录 `.local/recovery`，禁止链接与公共写入，仅授予本机应用账户和容器 UID 10001 所需读写权限。Docker Desktop 需允许绑定和同目录原子重命名。不要挂载整个 .local。
+2. `docker compose -p $project up -d --no-deps recovery`。应用启动前将 RL_TASK_RECOVERY_DIR 设为此目录绝对路径，只启一个消费者。未设置时仅启动恢复与每秒本地核查。Admin 注册自动地址执行器 rl-recovery，确认 http://recovery:9999/，建空参数 BEAN 任务 rlReconcile，FIRST、丢弃后续调度、错过不补、重试 0、无子任务。先停止状态手动触发，再在隔离环境验证固定间隔 15 秒。
+3. 对照 Admin 日志号，trigger/handle 200 和 published 仅说明发布标记，merged 表示已有待处理标记。核对应用 Recovery 同号 scan complete，再查原事件 sends、due_at 和状态。无扫描记录先看注册、鉴权、参数、目录两侧权限、pending 和应用日志。失败按原本地扫描恢复，不改表、不手工重投。不要把扫描成功当作模型或消息成功。
+4. 可在隔离库单独运行 TaskDatabaseTest#recoverySignal，将 RL_TEST_SIGNAL_DIR 设为同一空目录，按 AWAIT SIGNAL 1 手动触发，第二次提示后启动周期，见 SIGNAL SENT 2 立即停用并确认 trigger_status=0。该测试保留原数据库和发布逻辑，队列发送使用测试替身，暂停常规定时及提交唤醒以区分来源。清除测试变量后运行常规集成套件。应用未运行时连续触发验证标记合并，勿删除仍在使用的标记。
+5. 先停周期并确认无新触发，再 `docker compose -p $project stop recovery`，清除 RL_TASK_RECOVERY_DIR，按后端恢复手册安全重启。回调错误不应阻止原本地扫描。

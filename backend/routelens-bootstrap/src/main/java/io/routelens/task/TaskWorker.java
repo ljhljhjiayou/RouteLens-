@@ -74,16 +74,14 @@ final class TaskWorker {
             tasks.capacity.claimed(slot);
             var context = slot.context;
             BudgetBook.Gate gate=tasks.tx.execute(s -> {
-                if (slot.window==null) {
-                    if (!tasks.capacity.authorized(slot)) return null;
-                    intent(id,token);
-                    return new BudgetBook.Gate(null,null);
-                }
+                var states=db.queryForList("SELECT state FROM evaluation_task WHERE task_id=? FOR UPDATE",String.class,id);
+                if (states.equals(List.of("CANCELLED"))) return new BudgetBook.Gate("CANCELLED",null);
+                if (!states.equals(List.of("CLAIMED"))) throw new IllegalStateException("Lost task ownership");
                 one(db.queryForList("""
-                        SELECT task_id FROM evaluation_task JOIN evaluation_attempt USING(task_id)
-                        WHERE task_id=? AND state='CLAIMED' AND execution_token=? AND phase='CLAIMED' FOR UPDATE
+                        SELECT task_id FROM evaluation_attempt
+                        WHERE task_id=? AND execution_token=? AND phase='CLAIMED' AND quota='RESERVED' FOR UPDATE
                         """,id,token).size());
-                var decision=tasks.budgets.gate(id);
+                var decision=slot.window==null ? new BudgetBook.Gate(null,null) : tasks.budgets.gate(id);
                 if (!tasks.capacity.authorized(slot)) return null;
                 if (decision.denial()!=null) block(id,"CLAIMED",decision.denial());
                 else intent(id,token);
@@ -150,7 +148,7 @@ final class TaskWorker {
                 INSERT INTO evaluation_attempt(task_id,execution_token,phase,quota)
                 VALUES (?,?,'CLAIMED','RESERVED')
                 """,id,token);
-        closeEvent(id);
+        tasks.closeEvent(id);
         return Claim.OWNED;
     }
 
@@ -161,12 +159,8 @@ final class TaskWorker {
                 outcome='UNSENT',reason=? WHERE task_id=? AND phase='CLAIMED'
                 """,reason,id));
         tasks.budgets.finish(id,"RELEASED",null,reason);
-        closeEvent(id);
+        tasks.closeEvent(id);
         tasks.progress.save(id,io.routelens.chat.Measurement.missing("BUDGET_BLOCKED"),true);
-    }
-
-    private void closeEvent(String id) {
-        db.update("UPDATE evaluation_outbox SET state='CLOSED',lease_token=NULL WHERE task_id=? AND event_version=1",id);
     }
 
     private static void one(int changed) {
@@ -233,7 +227,7 @@ final class TaskWorker {
                         unknown ? "UNRESOLVED" : "NEED_AUTH",id,state));
             }
             tasks.budgets.finish(id,unknown?"HELD":"RELEASED",null,null);
-            closeEvent(id);
+            tasks.closeEvent(id);
             tasks.progress.save(id,unknown ? null : io.routelens.chat.Measurement.missing(cause),true);
             return true;
         }));

@@ -49,6 +49,14 @@ it('仅允许本机同源和固定测评路径，拒绝旧演示路径、Cookie 
     for (const headers of [new Headers({origin:'https://example.org'}), new Headers({origin,forwarded:'bad'})]) {
       expect((await fetch(base+'tasks',{method:'POST',headers})).status).toBe(403)
     }
+    const cancel = base+'tasks/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/cancel'
+    const post = {method:'POST',headers:{origin,'x-csrf':'test',cookie:'other=x; rl_browser=y'}}
+    expect(await (await fetch(cancel,post)).text()).toBe(cancel.slice(cancel.indexOf('/api/'))+'|http://127.0.0.1:'+port+'|rl_browser=y|test')
+    expect((await fetch(cancel)).status).toBe(404)
+    for (const bad of [cancel+'?x',cancel+'/',cancel.replace('aaaaaaaa','bad')])
+      expect((await fetch(bad,post)).status).toBe(404)
+    for (const headers of [new Headers({origin:'https://example.org'}),new Headers({origin,forwarded:'bad'})])
+      expect((await fetch(cancel,{method:'POST',headers})).status).toBe(403)
     const saved = await fetch(base+'tasks',{method:'POST',headers:{origin,'x-csrf':'test',cookie:'other=x; rl_browser=y'}})
     expect(await saved.text()).toBe('/api/evaluation/tasks|http://127.0.0.1:'+port+'|rl_browser=y|test')
     for (const path of ['models','plans/preview']) {

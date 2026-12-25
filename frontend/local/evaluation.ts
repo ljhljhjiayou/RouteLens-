@@ -2,7 +2,7 @@ import { request, type IncomingMessage, type ServerResponse } from 'node:http'
 
 const uuid = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}'
 const read = new RegExp('^/api/(?:evaluation/(?:session|submission|tasks/'+uuid+')|tasks/'+uuid+'/events)$')
-const write = new RegExp('^/api/evaluation/tasks(?:/'+uuid+'/subscription)?$')
+const write = new RegExp('^/api/evaluation/tasks(?:/'+uuid+'/(?:subscription|cancel))?$')
 const loopback = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 
 export function evaluationProxy(target: number) {

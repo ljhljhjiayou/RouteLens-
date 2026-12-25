@@ -57,6 +57,10 @@ class ChatAccessTest {
                 .redirectErrorStream(true).start();
         assertTrue(process.waitFor(20,TimeUnit.SECONDS));
         assertEquals(0,process.exitValue());
+        loadFixture(store);
+    }
+
+    static void loadFixture(Path store) throws Exception {
         var ks = KeyStore.getInstance(store.toFile(),"fixture".toCharArray());
         var km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         km.init(ks,"fixture".toCharArray());

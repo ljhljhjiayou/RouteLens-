@@ -193,6 +193,15 @@ final class EvaluationEndpoint {
         return read(identity(req,res,false),id);
     }
 
+    @PostMapping("/tasks/{id}/cancel")
+    EvaluationTasks.Snapshot cancel(@PathVariable("id") UUID id,HttpServletRequest req,HttpServletResponse res) throws IOException {
+        if (req.getQueryString()!=null) throw new Rejected(400);
+        var who=identity(req,res,false);
+        if (req.getInputStream().read()!=-1) throw new Rejected(400);
+        if (tasks.cancel(who.owner,id).isEmpty()) throw new Rejected(404);
+        return read(who,id);
+    }
+
     @PostMapping("/tasks/{id}/subscription")
     Map<String,String> subscription(@PathVariable("id") UUID id,HttpServletRequest req,HttpServletResponse res) throws IOException {
         var who=identity(req,res,false);

@@ -82,6 +82,75 @@ class BudgetIntegrationTest {
         catch (InterruptedException e) { throw new AssertionError(e); }
     }
 
+    @ParameterizedTest @ValueSource(booleans={true,false})
+    void cancellationAtGate(boolean intentFirst) throws Exception {
+        limits.putObject("amounts").put("USD","1");
+        create();
+        var first=submit(1);
+        var second=submit(2);
+        var waiting=submit(3);
+        var entered=new CountDownLatch(1);
+        var resume=new CountDownLatch(1);
+        var calls=new AtomicInteger();
+        var worker=new TaskWorker(tasks,(r,g,l)->{
+            calls.incrementAndGet();
+            return received(100L,50L);
+        });
+        after(intentFirst?2:1,()->{entered.countDown();waitFor(resume);});
+        var run=CompletableFuture.supplyAsync(()->worker.consume(first.toString()));
+        try {
+            waitFor(entered);
+            assertEquals(1,view().unsettled());
+            assertTrue(tasks.cancel("guest:other",first).isEmpty());
+            assertEquals(intentFirst?"SENDING":"CANCELLED",tasks.cancel(owner,first).orElseThrow().state());
+            assertEquals(intentFirst?1:0,view().unsettled());
+            assertEquals(intentFirst?1:0,tasks.capacity.stats().waiting());
+            if (intentFirst) verify(access,never()).cancel(any(),any());
+            tasks.budgets.add(owner,budget,UUID.randomUUID(),Map.of("input",ONE));
+            tasks.cancel(owner,waiting);
+            consume(second,received(100L,50L));
+        } finally { resume.countDown(); }
+        assertTrue(run.get());
+        assertEquals(intentFirst?1:0,calls.get());
+        assertEquals(intentFirst?"SUCCEEDED":"CANCELLED",state(first));
+        assertEquals("CANCELLED",state(waiting));
+        assertEquals(3,tasks.capacity.stats().released());
+        assertThrows(IllegalArgumentException.class,()->submit(3,waiting,UUID.randomUUID()));
+        assertThrows(IllegalArgumentException.class,()->submit(3));
+        assertTrue(worker.consume(first.toString()));
+        assertEquals(intentFirst?1:0,calls.get());
+        assertEquals(5,tasks.capacity.stats().released()); // 两次非法重新绑定也归还各自的准入位
+        var snap=view();
+        assertEquals(600_000_000L,snap.deadlineUs()-snap.createdUs());
+        assertEquals(0,snap.unsettled());
+        amount(intentFirst?"3":"4",snap.balances().get("requests").available());
+        amount(intentFirst?"4801":"4901",snap.balances().get("input").available());
+        amount(intentFirst?"900":"950",snap.balances().get("output").available());
+        amount(intentFirst?"0.9988":"0.9994",snap.balances().get("USD").available());
+        assertTrue(snap.ledger().frozen().isEmpty());
+        assertEquals(1,tasks.progress.events(first.toString()).stream().filter(e->e.kind().equals("terminal")).count());
+    }
+
+    @Test void cancellationRollbackAndLostReply() {
+        create();
+        var id=submit(1);
+        ((ConfigurableTransactionManager)tasks.tx.getTransactionManager()).addListener(new TransactionExecutionListener(){
+            int count;
+            public void beforeCommit(TransactionExecution tx) {
+                if (++count==1) throw new IllegalStateException("rollback");
+            }
+            public void afterCommit(TransactionExecution tx,Throwable failure) {
+                if (count==2) throw new IllegalStateException("lost reply");
+            }
+        });
+        assertThrows(IllegalStateException.class,()->tasks.cancel(owner,id));
+        assertEquals("QUEUED",state(id));
+        assertEquals(1,tasks.capacity.stats().executing());
+        assertEquals("CANCELLED",tasks.cancel(owner,id).orElseThrow().state());
+        assertEquals(1,tasks.capacity.stats().released());
+        verify(access).cancel(any(),any());
+    }
+
     @Test void maximumAndIdentity() {
         var p=fixture.plan(5,true).put("planVersion",2);
         p.putObject("depth").put("mode","DEEP");
@@ -278,6 +347,53 @@ class BudgetIntegrationTest {
         amount("3",snap.balances().get("requests").available());
         assertThrows(IllegalArgumentException.class,()->submit(3,pending,UUID.randomUUID()));
         assertTrue(tasks.capacity.all().isEmpty());
+    }
+
+    @Test @Timeout(75)
+    void duplicateAfterLostPublication(@TempDir Path temp) throws Exception {
+        try (var relay=new PlanningRelay(temp,0,0);
+             var queue=new TaskQueue(Integer.parseInt(System.getenv("RL_TASK_MQ_PORT")))) {
+            tasks=new EvaluationTasks(pool,relay.chat,System::nanoTime);
+            fixture.at(body,"/a").put("root",relay.a.root);
+            create();
+            var id=submit(1);
+            var key=id.toString();
+            new TaskOutbox(tasks,payload->{
+                queue.send(payload);
+                throw new java.io.IOException("reply lost");
+            }).publish(key);
+            assertEquals(1,tasks.db.update("""
+                    UPDATE evaluation_outbox SET state='PUBLISHING',due_at=NOW(6),lease_token=?
+                    WHERE task_id=? AND state='PENDING' AND last_error='SEND_UNCONFIRMED'
+                    """,UUID.randomUUID().toString(),key));
+            new TaskOutbox(tasks,queue).publish(key);
+            var worker=new TaskWorker(tasks);
+            var ids=new HashSet<String>();
+            String unconfirmed=null;
+            boolean redelivered=false;
+            while (ids.size()<2 || !redelivered) {
+                var mqId=new AtomicReference<String>();
+                var item=queue.pull(java.time.Duration.ofSeconds(10),msg->mqId.set(msg.getMessageId().toString()));
+                if (item==null) continue;
+                if (!item.process(key::equals)) {
+                    if (item.process(worker::consume)) item.ack();
+                    continue;
+                }
+                ids.add(mqId.get());
+                assertTrue(item.process(worker::consume));
+                if (unconfirmed==null) {
+                    unconfirmed=mqId.get(); // 模拟确认前连接中断
+                    continue;
+                }
+                if (unconfirmed.equals(mqId.get())) redelivered=true;
+                item.ack();
+            }
+            assertEquals(1,relay.a.posts.get());
+            amount("1",view().ledger().used().get("requests"));
+            assertEquals(0,view().unsettled());
+            assertEquals(1,tasks.db.queryForObject("SELECT COUNT(*) FROM evaluation_attempt WHERE task_id=?",Integer.class,key));
+            assertEquals(1,tasks.progress.events(key).stream().filter(e->e.kind().equals("terminal")).count());
+        }
     }
 
     @Test void threeProtocolsThroughQueue(@TempDir Path temp) throws Exception {

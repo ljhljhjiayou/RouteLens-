@@ -27,8 +27,17 @@ public final class PlanningRelay implements AutoCloseable {
 
     private volatile String chatScenario="success";
 
+    public static ChatAccess childClient(Path tmp) throws Exception {
+        ChatAccessTest.loadFixture(tmp.resolve("fixture.p12"));
+        var local=InetAddress.getLoopbackAddress();
+        return new ChatAccess(new PublicDns(name -> {
+            if (!name.equals("a.relay.example")) throw new UnknownHostException();
+            return List.of(local);
+        },local::equals),ChatAccessTest.context.getSocketFactory(),Duration.ofSeconds(15));
+    }
+
     public void chatScenario(String value) {
-        if (!List.of("success","empty","zero","interrupted").contains(value))
+        if (!List.of("success","empty","zero","interrupted","limited").contains(value))
             throw new IllegalArgumentException("Invalid RL_TEST_CHAT");
         chatScenario=value;
     }
@@ -99,6 +108,10 @@ public final class PlanningRelay implements AutoCloseable {
                 String payload=body;
                 if (!get) {
                     if (path.endsWith("/chat/completions")) {
+                        if (chatScenario.equals("limited")) {
+                            exchange.sendResponseHeaders(429,-1);
+                            return;
+                        }
                         if (chatScenario.equals("zero")) {
                             exchange.sendResponseHeaders(200,-1);
                             return;

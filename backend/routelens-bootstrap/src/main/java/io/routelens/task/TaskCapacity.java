@@ -103,6 +103,10 @@ final class TaskCapacity {
         return true;
     }
 
+    synchronized List<String> committedIds() {
+        return slots.values().stream().filter(s -> s.committed).map(s -> s.id).toList();
+    }
+
     synchronized Slot get(String id) { return slots.get(id); }
     synchronized List<Slot> all() { return List.copyOf(slots.values()); }
     synchronized void stop() { closed = true; }

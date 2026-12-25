@@ -86,6 +86,28 @@ class EvaluationEndpointTest {
         verifyNoInteractions(tasks,progress);
     }
 
+    @Test void cancelBoundary() throws Exception {
+        var user=session();
+        String path="/tasks/"+id+"/cancel";
+        mvc.perform(local(post(BASE+path))).andExpect(status().isUnauthorized());
+        mvc.perform(write(new Session(user.cookie(),"wrong"),path)).andExpect(status().isForbidden());
+        mvc.perform(write(user,path).with(r->{r.removeHeader("Origin");r.addHeader("Origin","https://other.example");return r;}))
+                .andExpect(status().isForbidden());
+        mvc.perform(write(user,path).contentType("text/plain")).andExpect(status().isForbidden());
+        mvc.perform(write(user,path+"?owner=x")).andExpect(status().isBadRequest());
+        mvc.perform(write(user,path).content("{}").with(r->{r.removeHeader("Content-Length");return r;}))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(tasks);
+        mvc.perform(write(session(),path)).andExpect(status().isNotFound());
+        mvc.perform(write(user,"/tasks/"+UUID.randomUUID()+"/cancel")).andExpect(status().isNotFound());
+        var view=mock(EvaluationTasks.View.class);
+        when(tasks.cancel(anyString(),eq(id))).thenReturn(Optional.of(view)).thenThrow(new IllegalStateException());
+        when(tasks.snapshot(anyString(),eq(id))).thenReturn(Optional.of(
+                new EvaluationTasks.Snapshot(id,"CANCELLED",List.of(),2,null)));
+        mvc.perform(write(user,path)).andExpect(status().isOk()).andExpect(jsonPath("$.state").value("CANCELLED"));
+        mvc.perform(write(user,path)).andExpect(status().isServiceUnavailable());
+    }
+
     @Test void capacityResponse() throws Exception {
         var who=session();
         when(tasks.submit(any(),any())).thenThrow(new TaskCapacity.Full())

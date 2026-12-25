@@ -201,6 +201,72 @@ class TaskDatabaseTest {
         assertEquals(1,count("outbox",submit()));
     }
 
+    @Test void cancelDuringPublication() {
+        var id=submit();
+        var uuid=UUID.fromString(id);
+        var publisher=new TaskOutbox(tasks,bytes->{
+            assertEquals("CANCELLED",tasks.cancel(owner,uuid).orElseThrow().state());
+            throw new java.io.IOException("lost send reply");
+        });
+        publisher.publish(id);
+        assertEquals("CLOSED",db.queryForObject("SELECT state FROM evaluation_outbox WHERE task_id=?",String.class,id));
+        assertEquals(id,submit());
+        assertThrows(IllegalArgumentException.class,()->tasks.submit(
+                new TaskPlan(owner,plan.key(),plan.root(),"other","q"),null));
+        assertEquals("CANCELLED",tasks.cancel(owner,uuid).orElseThrow().reason());
+        assertEquals(0,count("attempt",id));
+        clock.addAndGet(TimeUnit.SECONDS.toNanos(91));
+        var worker=new TaskWorker(tasks);
+        worker.reconcile();
+        assertTrue(worker.consume(id));
+        assertEquals(1,tasks.capacity.stats().released());
+        verify(chat,times(1)).cancel(any(),any());
+    }
+
+    @Test void cancelAfterPublishOrTimeout() {
+        for (boolean timeoutFirst:List.of(false,true)) {
+            var id=stream(1);
+            var key=id.toString();
+            new TaskOutbox(tasks,bytes->{}).publish(key);
+            assertNotEquals("CLOSED",event(key));
+            var worker=new TaskWorker(tasks);
+            clock.addAndGet(TimeUnit.SECONDS.toNanos(91));
+            if (timeoutFirst) worker.reconcile();
+            assertEquals(timeoutFirst?"FAILED_UNSENT":"CANCELLED",tasks.cancel(owner,id).orElseThrow().state());
+            worker.reconcile();
+            assertTrue(worker.consume(key));
+            assertEquals(0,count("attempt",key));
+            assertEquals("CLOSED",event(key));
+        }
+    }
+
+    @Test void sweepAfterInterruptedCleanup() {
+        var id=stream(1);
+        var slot=tasks.capacity.get(id.toString());
+        // 模拟事务已提交、尚未清理原实例的名额。
+        var writer=new EvaluationTasks(pool,chat,clock::get);
+        writer.cancel(owner,id);
+        assertTrue(tasks.capacity.ready(slot));
+        tasks.sweep();
+        tasks.sweep();
+        assertFalse(tasks.capacity.ready(slot));
+        assertEquals(1,tasks.capacity.stats().released());
+        verify(chat).cancel(any(),any());
+    }
+
+    @Test void cancelledBeforePromotion() {
+        var a=stream(1);var b=stream(1);var c=stream(1);
+        assertEquals(1,tasks.capacity.stats().waiting());
+        tasks.cancel(owner,c);
+        assertEquals(0,tasks.capacity.stats().waiting());
+        assertEquals(0,count("attempt",c.toString()));
+        assertEquals(List.of("accepted","terminal"),tasks.snapshot(owner,c).orElseThrow().events().stream()
+                .map(TaskProgress.Event::kind).toList());
+        tasks.cancel(owner,a);
+        tasks.cancel(owner,b);
+        assertEquals(3,tasks.capacity.stats().released());
+    }
+
     @Test void lastPlace() throws Exception {
         for (int i=0;i<5;i++) stream(1);
         var gate = new CyclicBarrier(2);
@@ -713,6 +779,86 @@ class TaskDatabaseTest {
             assertEquals(measure,tasks.query(owner,id).orElseThrow().measurement());
         }
         assertEquals(2,tasks.capacity.stats().samples());
+    }
+
+    @Test void recoveryOfflineAndShutdown(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        var failed=new CountDownLatch(1);
+        var offline=new java.util.concurrent.atomic.AtomicBoolean();
+        var source=new org.springframework.jdbc.datasource.DelegatingDataSource(pool) {
+            @Override public java.sql.Connection getConnection() throws java.sql.SQLException {
+                if (offline.get()) {
+                    failed.countDown();
+                    throw new java.sql.SQLException("offline");
+                }
+                return super.getConnection();
+            }
+        };
+        var local=new EvaluationTasks(source,chat,clock::get);
+        var queue=mock(TaskQueue.class);
+        when(queue.pull()).thenAnswer(call->{Thread.sleep(40);return null;});
+        var marker=dir.resolve("pending");
+        try (var runtime=new TaskRuntime(local,queue,dir,3)) {
+            local.onCommit(()->{});
+            var id=local.submit(plan,"fixture-key".toCharArray());
+            clock.set(TimeUnit.MINUTES.toNanos(6));
+            offline.set(true);
+            java.nio.file.Files.writeString(marker,"12");
+            assertTrue(failed.await(2,TimeUnit.SECONDS));
+            assertEquals(0,runtime.stats().scans());
+            assertEquals("PENDING",event(id.toString()));
+            offline.set(false);
+            for (int i=0;i<70 && !event(id.toString()).equals("CLOSED");i++) Thread.sleep(100);
+            assertEquals("NEED_AUTH",local.query(owner,id).orElseThrow().state());
+        }
+        java.nio.file.Files.writeString(marker,"13");
+        Thread.sleep(1200);
+        assertTrue(java.nio.file.Files.exists(marker));
+        verify(queue,never()).send(any());
+    }
+
+    @Test void recoverySignal(@org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
+        var configured=System.getenv("RL_TEST_SIGNAL_DIR");
+        var dir=configured==null?temp:java.nio.file.Path.of(configured);
+        var marker=dir.resolve("pending");
+        var queue=mock(TaskQueue.class);
+        when(queue.pull()).thenAnswer(call->{Thread.sleep(50);return null;});
+        try (var runtime=new TaskRuntime(tasks,queue,dir,300)) {
+            tasks.onCommit(()->{});
+            var id=submit();
+            var second=stream(1);
+            var waiting=stream(1);
+            db.update("UPDATE evaluation_outbox SET state='PUBLISHING',lease_token=?,due_at=NOW(6) WHERE task_id=?",
+                    UUID.randomUUID().toString(),id);
+            if (configured==null) java.nio.file.Files.writeString(marker,"bad",java.nio.file.StandardOpenOption.CREATE_NEW);
+            Thread.sleep(1700);
+            assertEquals(0,runtime.stats().scans());
+            assertEquals("PUBLISHING",event(id));
+            for (int round=1;round<=2;round++) {
+                if (round==2) due(id);
+                System.out.println("AWAIT SIGNAL "+round+" "+id);
+                if (configured==null) java.nio.file.Files.writeString(marker,""+round,java.nio.file.StandardOpenOption.CREATE_NEW);
+                long limit=System.nanoTime()+TimeUnit.SECONDS.toNanos(configured==null?8:100);
+                while (!"SENT".equals(event(id)) || db.queryForObject(
+                        "SELECT sends FROM evaluation_outbox WHERE task_id=?",Integer.class,id)<round) {
+                    assertTrue(System.nanoTime()<limit);
+                    Thread.sleep(100);
+                }
+                assertEquals("PENDING",event(waiting.toString()));
+                verify(queue,times(round)).send((id+":1").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                System.out.println("SIGNAL SENT "+round+" "+id);
+            }
+            if (configured==null) {
+                clock.addAndGet(TimeUnit.SECONDS.toNanos(91));
+                java.nio.file.Files.writeString(marker,"3");
+                for (int i=0;i<80 && !event(id).equals("CLOSED");i++) Thread.sleep(100);
+                assertEquals("FAILED_UNSENT",tasks.query(owner,UUID.fromString(id)).orElseThrow().state());
+                assertEquals("FAILED_UNSENT",tasks.query(owner,second).orElseThrow().state());
+            }
+            tasks.cancel(owner,UUID.fromString(id));
+            tasks.cancel(owner,second);
+            tasks.cancel(owner,waiting);
+        }
+        verify(chat,never()).execute(any(),any());
     }
 
     @Test void automaticDispatch() throws Exception {

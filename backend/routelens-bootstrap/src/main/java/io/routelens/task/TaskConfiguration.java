@@ -18,7 +18,9 @@ class TaskConfiguration {
     @Bean
     TaskRuntime taskRuntime(EvaluationTasks tasks, Environment env) {
         try {
-            return new TaskRuntime(tasks, port(env,"RL_TASK_MQ_PORT"));
+            String directory=env.getProperty("RL_TASK_RECOVERY_DIR");
+            var signal=directory==null?null:java.nio.file.Path.of(directory);
+            return new TaskRuntime(tasks,new TaskQueue(port(env,"RL_TASK_MQ_PORT")),signal,1);
         } catch (Exception unavailable) {
             throw new IllegalStateException("Task queue or recovery unavailable");
         }

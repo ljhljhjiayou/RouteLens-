@@ -1,5 +1,7 @@
 package io.routelens.task;
 
+import java.io.IOException;
+import java.nio.file.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 import org.slf4j.Logger;
@@ -26,6 +28,10 @@ final class TaskRuntime implements AutoCloseable {
     }
 
     TaskRuntime(EvaluationTasks tasks, TaskQueue queue) throws Exception {
+        this(tasks,queue,null,1);
+    }
+
+    TaskRuntime(EvaluationTasks tasks, TaskQueue queue, Path directory, int intervalSeconds) throws Exception {
         this.tasks = tasks;
         worker = new TaskWorker(tasks);
         try { worker.reconcile(); }
@@ -36,8 +42,42 @@ final class TaskRuntime implements AutoCloseable {
         timer.scheduleWithFixedDelay(() -> {
             launch(scanning,() -> { worker.reconcile(); scans.increment(); });
             wake();
-        },0,1,TimeUnit.SECONDS);
+        },intervalSeconds==1?0:intervalSeconds,intervalSeconds,TimeUnit.SECONDS);
+        if (directory!=null) {
+            var checking=new AtomicBoolean();
+            timer.scheduleWithFixedDelay(()->launch(checking,()->signal(directory)),500,1000,TimeUnit.MILLISECONDS);
+        }
         io.execute(this::listen);
+    }
+
+    private void signal(Path directory) {
+        Path pending=directory.resolve("pending");
+        String id=null;
+        try {
+            if (!directory.isAbsolute() || !Files.isDirectory(directory,LinkOption.NOFOLLOW_LINKS)
+                    || !directory.toRealPath().equals(directory.normalize())) throw new IOException();
+            if (Files.notExists(pending,LinkOption.NOFOLLOW_LINKS)) return;
+            // 忙时保留唯一标记。文件检查本身不占用本地扫描权。
+            if (closing || !scanning.compareAndSet(false,true)) { LOG.debug("Recovery deferred"); return; }
+            try {
+                Path claimed=directory.resolve("claimed");
+                if (closing || !Files.isRegularFile(pending,LinkOption.NOFOLLOW_LINKS)
+                        || Files.isSymbolicLink(claimed)) throw new IOException();
+                Files.move(pending,claimed,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+                try (var input=Files.newInputStream(claimed,LinkOption.NOFOLLOW_LINKS)) {
+                    String value=new String(input.readNBytes(20),java.nio.charset.StandardCharsets.US_ASCII);
+                    if (!value.matches("[1-9][0-9]{0,18}")) throw new IOException();
+                    id=value;
+                } finally { Files.deleteIfExists(claimed); }
+                if (closing) { LOG.info("Recovery {} skipped on shutdown",id); return; }
+                worker.reconcile();
+                scans.increment();
+                wake();
+                LOG.info("Recovery {} scan complete, publisher notified",id);
+            } finally { scanning.set(false); }
+        } catch (IOException | RuntimeException failure) {
+            LOG.warn("Recovery {} failed ({})",id==null?"signal":id,failure.getClass().getSimpleName());
+        }
     }
 
     record Stats(int processing,int outstanding,int pendingAck,long scans) {}

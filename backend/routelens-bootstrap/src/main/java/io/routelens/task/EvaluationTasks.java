@@ -179,7 +179,49 @@ public final class EvaluationTasks {
         if (c != null) chat.cancel(c.grant,c.request.scope());
     }
 
+    public Optional<View> cancel(String owner, UUID task) {
+        if (owner == null || !owner.matches("(user|guest):[a-zA-Z0-9_-]{1,128}")) return Optional.empty();
+        String id=task.toString();
+        try {
+            tx.executeWithoutResult(s -> {
+                // 与领取、发送意图和超时共用同一行，不能从本机名额推断未发送。
+                var states=db.queryForList("""
+                        SELECT state FROM evaluation_task WHERE task_id=? AND owner_kind=? AND owner_id=? FOR UPDATE
+                        """,String.class,id,kind(owner),identity(owner));
+                if (states.isEmpty() || !Set.of("QUEUED","CLAIMED").contains(states.getFirst())) return;
+                String state=states.getFirst();
+                if (db.update("UPDATE evaluation_task SET state='CANCELLED' WHERE task_id=? AND state=?",id,state)!=1)
+                    throw new IllegalStateException("Cancellation lost ownership");
+                if ("CLAIMED".equals(state) && db.update("""
+                        UPDATE evaluation_attempt SET phase='FINISHED',finished_at=NOW(6),quota='RELEASED',
+                          outcome='UNSENT',reason='CANCELLED'
+                        WHERE task_id=? AND phase='CLAIMED' AND quota='RESERVED'
+                        """,id)!=1) throw new IllegalStateException("Invalid reservation");
+                budgets.finish(id,"RELEASED",null,null);
+                closeEvent(id);
+                progress.save(id,io.routelens.chat.Measurement.missing("CANCELLED"),true);
+            });
+        } catch (RuntimeException uncertain) {
+            // 回执丢失时只信任已提交的取消结果，不能撤销可能已在途的授权。
+            if (query(owner,task).filter(v -> "CANCELLED".equals(v.state())).isEmpty()) throw uncertain;
+        }
+        var result=query(owner,task);
+        if (result.isPresent() && "CANCELLED".equals(result.get().state())) release(capacity.get(id));
+        return result;
+    }
+
+    void closeEvent(String id) {
+        db.update("UPDATE evaluation_outbox SET state='CLOSED',lease_token=NULL WHERE task_id=? AND event_version=1",id);
+    }
+
     void sweep() {
+        // 清理取消提交后未归还的名额。范围仅限当前实例的有限名额。
+        var ids=capacity.committedIds();
+        if (!ids.isEmpty()) {
+            var cancelled=db.queryForList("SELECT task_id FROM evaluation_task WHERE state='CANCELLED' AND task_id IN ("
+                    +String.join(",",Collections.nCopies(ids.size(),"?"))+")",String.class,ids.toArray());
+            for (String id:cancelled) release(capacity.get(id));
+        }
         for (var slot : capacity.all()) {
             if (slot.uncertain) {
                 var lock = stripe(slot.owner,slot.key);
@@ -234,7 +276,8 @@ public final class EvaluationTasks {
         if (owner == null || !owner.matches("(user|guest):[a-zA-Z0-9_-]{1,128}")) return Optional.empty();
         return db.query("""
                 SELECT state,request_limit,quota,
-                       COALESCE(blocked_reason,reason,CASE WHEN state='FAILED_UNSENT' AND quota IS NULL
+                       COALESCE(blocked_reason,reason,CASE WHEN state='CANCELLED' THEN 'CANCELLED'
+                            WHEN state='FAILED_UNSENT' AND quota IS NULL
                             THEN 'DISPATCH_TIMEOUT' END) AS reason,http_status,total_tokens,
                        UNIX_TIMESTAMP(created_at) AS created_epoch,UNIX_TIMESTAMP(updated_at) AS updated_epoch,summary
                 FROM evaluation_task LEFT JOIN evaluation_attempt USING(task_id)

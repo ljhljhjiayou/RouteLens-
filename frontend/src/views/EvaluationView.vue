@@ -6,7 +6,7 @@ import { describe, explain, ms, phase } from '../evaluation'
 import '../styles/evaluation.css'
 
 const props = defineProps<{ base: string }>()
-const { session, snapshot, intent, root, model, secret, confirmed, busy, offline, message,
+const { cancel, canCancel, cancelling, cancelNotice, session, snapshot, intent, root, model, secret, confirmed, busy, offline, message,
   errors, invalid, submit, observe, reset } = useEvaluation(props.base)
 const planning = ref(false)
 function switchView() {
@@ -81,15 +81,19 @@ function again() { touched.value={}; reset() }
             </li>
           </ol>
           <p role="status">{{ message }}</p>
+          <p v-if="cancelNotice && !report" role="status">{{ cancelNotice }}</p>
+          <button v-if="canCancel" :disabled="cancelling" @click="cancel">{{ cancelling ? '正在取消…' : '取消测评' }}</button>
+          <p v-else-if="snapshot && !report && !snapshot.events.some(e => e.kind === 'terminal')">已进入发送流程，无法取消，可能产生费用。将继续接收结果。</p>
           <button v-if="!busy && !report" @click="observe()">查询原任务</button>
           <button v-if="!busy" class="secondary" @click="again">{{ report ? '开始新测评' : '放弃跟踪，返回表单' }}</button>
-          <p v-if="!report">离开页面不会取消已提交的任务。再次测评可能重复计费。</p>
+          <p v-if="!report">放弃跟踪或离开页面不会取消已提交的任务。再次测评可能重复计费。</p>
         </section>
       </div>
       <section v-if="report && metrics && snapshot" class="panel results">
         <small>单次报告　/　样本量 1</small>
         <h2 ref="heading" tabindex="-1" :class="{warn:snapshot.state!=='SUCCEEDED'}">{{ describe(snapshot.state,report.reason) }}</h2>
-        <p v-if="snapshot.state === 'NEED_AUTH' || (snapshot.state === 'FAILED_UNSENT' && report.reason === 'DISPATCH_TIMEOUT')">如需再次测评，请重新授权并确认。</p>
+        <p v-if="snapshot.state === 'CANCELLED'">本次不会再派发。</p>
+        <p v-else-if="snapshot.state === 'NEED_AUTH' || (snapshot.state === 'FAILED_UNSENT' && report.reason === 'DISPATCH_TIMEOUT')">如需再次测评，请重新授权并确认。</p>
         <p v-else-if="report.reason !== 'OK'">{{ explain(report.reason) }}。{{ report.occupied ? '仅保留部分证据，请核对上游记录，避免重复请求。' : '请核对线路配置与上游状态。' }}</p>
         <p>{{ new Date(report.created).toLocaleString() }}　HTTP {{ report.httpStatus ?? '—' }}</p>
         <dl class="times">

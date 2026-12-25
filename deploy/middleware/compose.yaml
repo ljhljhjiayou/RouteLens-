@@ -111,6 +111,18 @@ services:
     command: ["NoopExecutor"]
     environment:
       JOB_TOKEN: ${JOB_TOKEN:?}
+  recovery:
+    <<: *probe
+    profiles: [recovery]
+    command: ["RecoveryExecutor"]
+    volumes:
+      - "./target:/probe:ro"
+      - type: bind
+        source: ./.local/recovery
+        target: /signal
+        bind: {create_host_path: false}
+    environment:
+      JOB_TOKEN: ${JOB_TOKEN:?}
   client:
     <<: *probe
     command: ["MessageProbe"]

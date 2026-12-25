@@ -186,3 +186,56 @@ var addition = tasks.budgets.add(owner, budgetId, additionKey, delta);
 追加仅提高原维度，累计次数不可超过请求位数量。按原截止加时，不延长凭据。重复追加键返回原回执及当前汇总。已受理等待项在原授权内可自动提升，等待不预留。仅当本人确认继续当前 BUDGET_BLOCKED 项时，使用同一位置、原任务号作为 Position 的最后一项，另给新提交键和新凭据。旧键仅查询。已收到错误、成功、未知、凭据失效均不得继续。
 
 只读核查用 snapshot 的 entries 和 ledger。按 requests、input、output、币种独立核算上限减已用、预留、冻结。未结算项数不参与调度。明确未发全部释放，明确响应含 429 计一次，可信输入输出分别按声明结算，其余沿用估算。冻结保留原预留，不能推定实扣。按量以单次报价精确重算，未知金额见 cells 中的 quote。超额结算先于发送意图提交时禁止放行，已经明确放行的在途调用仍可在时限内收尾。无需查询或复制密钥、目标或正文。
+
+## 3.6 取消和额度
+
+本人通过同源 POST `/api/evaluation/tasks/{id}/cancel` 提交空正文，不带查询参数。沿用会话 Cookie、Origin、X-RouteLens: 1、X-CSRF 和 Content-Type: application/json。成功读取返回 200 与原快照，只有状态 CANCELLED 表示取消成功。非法内容 400，会话过期 401，来源或防伪失败 403，非本人或不存在 404。服务异常或回执丢失只 GET 原任务，不能推定已停止。
+
+| 锁内状态 | 取消与账目 |
+| --- | --- |
+| QUEUED | 关闭事件，不创建尝试，不占额度 |
+| CLAIMED | 尝试 UNSENT / RELEASED，原预留一次归还 |
+| SENDING | 不断流，可能计费，按原响应或未决证据结算 |
+| 终态 | 复用原结果，不解冻、不复活 |
+
+取消只影响单项，不能释放已绑定的计划位置供重绑。传输原因 CANCELLED 可能发生在写出后，不能替代任务状态。
+
+## 单实例故障恢复与未决费用
+
+1. 先在原入口暂停新受理（本机直连时协调所有调用方停提，未提供管理开关），停止 [XXL-Job 周期任务](../deploy/middleware/README.md#可选的单实例任务补偿)。确认库、队列、应用版本与时区一致，记录非敏感任务号。检查下列汇总，正常运行的实例先等在途结束，再正常停机，留足原 40 秒收尾期。观察消费组未确认消息和发布租约，未排空时不要强杀或起第二个消费者。
+2. 原实例异常退出时确认进程及端口已释放，保留 V003 数据、消息和原版本。仅启动一个兼容实例，核对启动恢复、队列和本地每秒扫描后再开放入口。数据库核查失败保持关闭，先恢复存储。未提交意图的失权项 NEED_AUTH，原预留释放。已提交意图但缺少可信终态的记 UNKNOWN / HELD。重复消息只确认已核实的终态。授权、会话与订阅不重建，不能凭任务号跨会话认领。重新测评需要新授权和确认，未决时先查账。
+3. 使用授权的只读 MySQL 客户端。以下第一组定位残留，第二组在同一快照只查原任务及同计划明细。流式终态只有一条 terminal。时间戳按客户端时区显示，计划时间为 Unix 微秒。计数 sends 属于消息投递，intent_at 为发送意图，均无法证明实际上游次数。
+
+```sql
+SELECT state,COUNT(*) FROM evaluation_task GROUP BY state;
+SELECT state,COUNT(*),MIN(due_at) FROM evaluation_outbox WHERE state<>'CLOSED' GROUP BY state;
+SELECT quota,COUNT(*) FROM evaluation_attempt GROUP BY quota;
+SELECT stage,COUNT(*) FROM evaluation_budget_task GROUP BY stage;
+
+START TRANSACTION READ ONLY;
+SET @task = '替换为任务号';
+SELECT t.task_id,t.created_at,t.updated_at,t.state,a.phase,a.intent_at,a.finished_at,
+       a.outcome,a.reason,a.http_status,a.quota,a.prompt_tokens,a.completion_tokens,a.total_tokens,
+       o.state AS event_state,o.sends,o.due_at,o.lease_token IS NOT NULL AS leased,o.last_error,
+       m.summary->'$.firstByteNs',m.summary->'$.firstTextNs',m.summary->'$.endNs',
+       m.summary->'$.characterReason',m.summary->'$.tokenReason',
+       d.budget_id,d.stage,d.reservation,d.settled,d.input_source,d.output_source
+FROM evaluation_task t LEFT JOIN evaluation_attempt a USING(task_id)
+LEFT JOIN evaluation_outbox o USING(task_id) LEFT JOIN evaluation_measurement m USING(task_id)
+LEFT JOIN evaluation_budget_task d USING(task_id) WHERE t.task_id=@task;
+SELECT seq,kind,elapsed_ns FROM evaluation_progress WHERE task_id=@task ORDER BY seq;
+SELECT b.budget_id,b.created_us,b.deadline_us,b.parallelism,b.ledger,
+       b.cells->'$[*].group',b.cells->'$[*].side',b.cells->'$[*].input',b.cells->'$[*].output',b.cells->'$[*].quote',
+       d.task_id,d.group_no,d.side,d.slot_no,d.current_flag,d.stage,d.blocked_reason,
+       d.reservation,d.settled,d.input_source,d.output_source
+FROM evaluation_budget_task original JOIN evaluation_budget b USING(budget_id)
+JOIN evaluation_budget_task d ON d.budget_id=b.budget_id
+WHERE original.task_id=@task ORDER BY d.group_no,d.side,d.slot_no,d.task_id;
+COMMIT;
+```
+
+4. 按组、端、请求位和 current_flag 核对绑定，保留历史行。每个维度分别从 limits 减 used、reserved 和 frozen，按币种分列，负余额记录超额。按明细核对 RESERVED 的 reservation、USED 与 HELD 的 settled 分别等于对应汇总。释放和阻断不计入占用，旧 reservation 只是历史。并发看 parallelism 和当前执行位，时长看 deadline_us，不能将冻结算作在途并发或自动解冻。未配置币种上限不推算余额。
+5. DECLARED 是上游声明，ESTIMATE 取对应输入输出计划值。按同一 cells 数组下标对齐组与端，核对报价模式、币种、单次或每百万 Token 价格。独立任务没有计划行，只核对自身尝试与单次占用。结算缺证保留未知，未拿到账单不能推断实扣。重复只读查询比对差异，不导出身份、密钥、完整地址、提示词或正文。缺少关联证据或汇总不符时暂停受影响受理，保留脱敏任务号、时间、状态和差异，不改表、不重放。
+6. 核实消费与回调、原事件关闭、预留和冻结后再恢复调度及受理。回退仅用可识别 CANCELLED、V003 和现有账目的版本，否则保持关闭并修复兼容性。禁止用旧快照覆盖新账。
+
+隔离集成套件中的 TaskCrashTest 在父进程保留合成 HTTPS 计数，子 JVM 只用隔离库和队列，屏障触发后以 72 退出。核对 BARRIER、CRASH、RECOVER 和最后 DRAIN、AGAIN 两轮计数。测试不可连接日常实例。
