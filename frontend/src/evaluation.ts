@@ -1,4 +1,4 @@
-export type Session = { mode: 'live' | 'demo', prompt: string, csrf: string, version: number }
+export type Session = { mode: 'live', prompt: string, csrf: string, version: number }
 export type Stage = { seq: number, kind: string, elapsedNs: number | null }
 export type Report = {
   reason: string | null, httpStatus: number | null, totalTokens: number | null,

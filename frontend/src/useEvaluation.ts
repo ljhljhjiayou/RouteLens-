@@ -9,22 +9,19 @@ const apiError: Record<number,string> = {
   429: '当前连接较多，请稍后再查询。',
 }
 
-export function useEvaluation(mode?: Session['mode']) {
-  const base = mode ? '/__rl/' + mode : ''
-  const storage = mode ? 'rl.current.' + mode : 'rl.current'
+export function useEvaluation(base: string) {
+  const storage = base ? 'rl.current.live' : 'rl.current'
   function api<T>(path: string, signal: AbortSignal, key?: string, csrf?: string, body?: string) {
     return requestApi<T>(path, signal, key, csrf, body, base)
   }
   const session = ref<Session>()
   const snapshot = ref<Snapshot>()
   const intent = ref<Intent>()
-  const root = ref(''), model = ref(''), secret = ref(''), scenario = ref('success')
+  const root = ref(''), model = ref(''), secret = ref('')
   const confirmed = ref(false), busy = ref(false), offline = ref(false)
   const message = ref('正在连接本机服务…')
   let controller = new AbortController()
-  const demo = computed(() => session.value?.mode === 'demo')
   const errors = computed(() => {
-    if (demo.value) return {}
     let valid = false
     try {
       const url = new URL(root.value)
@@ -39,7 +36,7 @@ export function useEvaluation(mode?: Session['mode']) {
     }
   })
   const invalid = computed(() => Object.values(errors.value).some(Boolean))
-  watch([root,model,secret,scenario], () => { confirmed.value = false }, { flush:'sync' })
+  watch([root,model,secret], () => { confirmed.value = false }, { flush:'sync' })
 
   function save(value: Intent) {
     intent.value = value
@@ -144,7 +141,7 @@ export function useEvaluation(mode?: Session['mode']) {
     try {
       const request=api<Snapshot>('tasks',signal,key,session.value.csrf,JSON.stringify({
         version:session.value.version,confirmed:true,
-        ...(demo.value ? {scenario:scenario.value} : {root:root.value,model:model.value,secret:secret.value}),
+        root:root.value, model:model.value, secret:secret.value,
       }))
       secret.value=''
       row=await request
@@ -171,7 +168,7 @@ export function useEvaluation(mode?: Session['mode']) {
   onMounted(async () => {
     try {
       const config=await api<Session>('session',controller.signal)
-      if ((mode && config.mode !== mode) || !['live','demo'].includes(config.mode) || !config.csrf || !config.prompt || controller.signal.aborted) throw new Error()
+      if (config.mode !== 'live' || !config.csrf || !config.prompt || controller.signal.aborted) throw new Error()
       session.value=config
       message.value=''
       const stored=sessionStorage.getItem(storage)
@@ -185,5 +182,5 @@ export function useEvaluation(mode?: Session['mode']) {
     } catch { offline.value=true;message.value='本机测评服务不可用' }
   })
   onUnmounted(stop)
-  return {session,snapshot,intent,root,model,secret,scenario,confirmed,busy,offline,message,demo,errors,invalid,submit,observe,reset}
+  return {session,snapshot,intent,root,model,secret,confirmed,busy,offline,message,errors,invalid,submit,observe,reset}
 }

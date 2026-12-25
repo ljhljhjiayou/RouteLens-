@@ -26,7 +26,7 @@ class EvaluationEndpointTest {
     final ProgressEndpoint progress=mock(ProgressEndpoint.class);
     final UUID id=UUID.randomUUID();
     final String key=UUID.randomUUID().toString();
-    final MockMvc mvc=MockMvcBuilders.standaloneSetup(new EvaluationEndpoint(tasks,progress,Optional.empty())).build();
+    final MockMvc mvc=MockMvcBuilders.standaloneSetup(new EvaluationEndpoint(tasks,progress)).build();
 
     MockHttpServletRequestBuilder local(MockHttpServletRequestBuilder b) {
         return b.header("Host","127.0.0.1:8080").header("X-RouteLens","1").with(r -> {
@@ -35,7 +35,8 @@ class EvaluationEndpointTest {
     }
     record Session(Cookie cookie,String csrf) {}
     Session session() throws Exception {
-        var res=mvc.perform(local(get(BASE+"/session"))).andExpect(status().isOk()).andReturn().getResponse();
+        var res=mvc.perform(local(get(BASE+"/session"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.mode").value("live")).andReturn().getResponse();
         return new Session(res.getCookie("rl_browser"),new ObjectMapper().readTree(res.getContentAsByteArray()).get("csrf").asText());
     }
     MockHttpServletRequestBuilder write(Session s,String path) {
@@ -46,7 +47,7 @@ class EvaluationEndpointTest {
     @Test void planning() throws Exception {
         var a=session();
         var directory=mock(io.routelens.chat.ModelDirectory.class);
-        var endpoint=new EvaluationEndpoint(tasks,progress,Optional.empty());
+        var endpoint=new EvaluationEndpoint(tasks,progress);
         endpoint.directory(directory);
         var live=MockMvcBuilders.standaloneSetup(endpoint).build();
         var auth=live.perform(local(get(BASE+"/session"))).andReturn().getResponse();
@@ -73,7 +74,7 @@ class EvaluationEndpointTest {
             live.perform(write(b,path).content(exact+" ")).andExpect(status().isPayloadTooLarge());
             live.perform(write(b,path).content(exact).with(r->{r.removeHeader("Content-Length");return r;}))
                     .andExpect(status().isOk());
-            for (String extra:List.of("owner","total","confirmed","unknown"))
+            for (String extra:List.of("owner","total","confirmed","unknown","scenario","mode"))
                 live.perform(write(b,path).content(raw.replaceFirst("\\{","{\""+extra+"\":true,")))
                         .andExpect(status().isBadRequest());
         }
@@ -105,7 +106,9 @@ class EvaluationEndpointTest {
         mvc.perform(local(get(BASE+"/tasks/"+id))).andExpect(status().isUnauthorized());
         mvc.perform(local(get(BASE+"/session")).header("Origin","https://other.example")).andExpect(status().isForbidden());
         mvc.perform(write(new Session(a.cookie(),b.csrf()),"/tasks").content(BODY)).andExpect(status().isForbidden());
-        for (String extra:List.of("owner","scenario","secret","protocol")) {
+        mvc.perform(write(a,"/tasks").content("{\"version\":1,\"confirmed\":true,\"scenario\":\"success\"}"))
+                .andExpect(status().isBadRequest());
+        for (String extra:List.of("owner","scenario","secret","protocol","mode","budget")) {
             mvc.perform(write(a,"/tasks").content(BODY.replace("{","{\""+extra+"\":\"x\",")))
                     .andExpect(status().isBadRequest());
         }
@@ -192,7 +195,7 @@ class EvaluationEndpointTest {
             var db=new org.springframework.jdbc.core.JdbcTemplate(pool);
             var real=new EvaluationTasks(pool,relay.chat,System::nanoTime);
             try (var runtime=new TaskRuntime(real,Integer.parseInt(System.getenv("RL_TASK_MQ_PORT")))) {
-                var endpoint=new EvaluationEndpoint(real,progress,Optional.empty());
+                var endpoint=new EvaluationEndpoint(real,progress);
                 endpoint.directory(relay.directory);
                 var live=MockMvcBuilders.standaloneSetup(endpoint).build();
                 var auth=live.perform(local(get(BASE+"/session"))).andReturn().getResponse();

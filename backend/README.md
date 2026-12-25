@@ -9,7 +9,7 @@
 - /api/evaluation/models 另带新 UUID 的 Idempotency-Key，示例 `{"root":"https://relay.example/v1","protocol":"CHAT","secret":"fixture-only","confirmed":true}`。确认后仅向对应端 GET /models 一次，凭据不复用。目录可能被站点记录或计费。成功例 `{"status":"AVAILABLE","reason":"OK","ids":["m"],"partial":false}`。PARTIAL 仅展示部分，EMPTY、INVALID、UNAVAILABLE、UNSAFE 分别为空、无效、访问失败和敏感回显，可直接手填。首页最多 200 项，10 秒总时限，1 MiB 上限。每会话 2、全局 8 并发。会话内最多记录 256 次意图、进程 4096 次，满时 429。重复 ID 返回 IN_PROGRESS 或 ALREADY_HANDLED，不恢复旧结果；改目标或协议 409。重新查询需重新授权并生成新 ID。
 - /api/evaluation/plans/preview 示例 `{"planVersion":1,"promptVersion":1,"mode":"SINGLE","a":{"root":"https://relay.example/v1","protocol":"CHAT"},"rows":[{"a":{"model":"m"}}]}`。结果 total.requests 为 1、total.unknown 为 1，known 为空。仅接受 64 KiB 内的请求，预览不表示模型可调用。
 
-前端和后端应配套更新。旧服务不支持新入口时，页面提示检查版本，不要改投单次执行。无需迁移数据库。回退时先撤下计划页面和两个代理路径，再撤后端新接口，核对单次 Chat 和原免费演示。合成环境与浏览器步骤见[开发验收指南](../docs/evaluation-demo.md#33-开发验收专用双端环境)。
+前端和后端应配套更新。旧服务不支持新入口时，页面提示检查版本，不要改投单次执行。无需迁移数据库。回退前排空在途请求，恢复配套前后端和原代理配置，保持旧演示服务关闭，不回滚任务与预算记录。参见[开发验收指南](../docs/evaluation-testing.md)。
 
 ## 构建
 
@@ -87,7 +87,7 @@ measurement 提供 version、characters、firstCharacters、batches、characters
 
 ## 内部单轮流式任务（3.2）
 
-可信调用方在 TaskPlan 末尾显式传入 Protocol.RESPONSES 或 Protocol.MESSAGES，stream 必须为 true。同一所有者和幂等键不能切换协议。旧构造器和浏览器入口固定 Chat，免费演示不切换协议。示例根地址为 https://relay.example/tenant/v1，版本路径由调用方提供。以下两种模式均限制输出为 256 Token，无自动重试、工具执行或续轮。
+可信调用方在 TaskPlan 末尾显式传入 Protocol.RESPONSES 或 Protocol.MESSAGES，stream 必须为 true。同一所有者和幂等键不能切换协议。旧构造器和浏览器入口固定 Chat。示例根地址为 https://relay.example/tenant/v1，版本路径由调用方提供。以下两种模式均限制输出为 256 Token，无自动重试、工具执行或续轮。
 
 | 协议 | POST 路径和认证 | 单轮请求示例 | 样本判读 |
 | --- | --- | --- | --- |
@@ -124,7 +124,7 @@ mvn -f backend/pom.xml test "-Dtest=ChatAccessTest#streamFlow" "-Dsurefire.failI
 
 ### V0.2 本机页面
 
-先完成 V003 与任务模式配置。仅在可信个人电脑上使用真实密钥。设置 SERVER_ADDRESS=127.0.0.1、RL_TASKS_ENABLED=true、RL_PROGRESS_ENABLED=true、RL_EVALUATION_ENABLED=true，使用上文的业务数据库与队列配置运行后端 JAR。在 frontend 执行 npm run dev，从[前端首页](http://localhost:5173/)进入真实测评，后端无需前端构建目录。仅使用仓库内置的本机开发代理。若需兼容原单模式，请在 frontend 执行 npm run build，启动后端前将 RL_EVALUATION_DIST 设为 frontend/dist 的绝对路径，再访问 http://127.0.0.1:8080/evaluate。免费复测见[演示指南](../docs/evaluation-demo.md)。
+先完成 V003 与任务模式配置。仅在可信个人电脑上使用真实密钥。设置 SERVER_ADDRESS=127.0.0.1、RL_TASKS_ENABLED=true、RL_PROGRESS_ENABLED=true、RL_EVALUATION_ENABLED=true，使用上文的业务数据库与队列配置运行后端 JAR。在 frontend 执行 npm run dev，从[前端首页](http://localhost:5173/)进入真实测评，后端无需前端构建目录。仅使用仓库内置的本机开发代理。若需后端托管页面，请在 frontend 执行 npm run build，启动后端前将 RL_EVALUATION_DIST 设为 frontend/dist 的绝对路径，再访问 http://127.0.0.1:8080/evaluate。会话标识固定为 live。单次 POST /api/evaluation/tasks 仅接收 version、confirmed、root、model、secret。通过身份与防伪校验的旧场景载荷或夹带额外字段的提交返回 400，不派发。仅开发测试使用[模拟验收环境](../docs/evaluation-testing.md)。
 
 页面会话限 30 分钟且重启失效，任务凭证限 5 分钟。仅当前标签页保存最近一次意图关联号、任务号与序号。丢失回执时只查询。会话失效后请核对上游记录，不要直接重测。真实模式确认后可能计费。停用前停止提交、核对在途任务，正常关闭应用，移除 RL_EVALUATION_ENABLED 和 RL_EVALUATION_DIST 后重启即可退回原联调模式，不删除数据，不重放待核实任务。关闭全部三项开关可回到仅健康检查。
 

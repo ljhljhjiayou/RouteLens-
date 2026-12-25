@@ -43,6 +43,30 @@ class ModelDirectoryTest {
         assertEquals(3,relay.b.posts.get());
     }
 
+    @Test void chatScenarios() {
+        assertThrows(IllegalArgumentException.class,()->relay.chatScenario("unknown"));
+        var scope=PlanningInput.scope("user:a","t",relay.a.root,CHAT);
+        try {
+            for (var scenario:List.of("success","empty","zero","interrupted")) {
+                relay.chatScenario(scenario);
+                int before=relay.a.posts.get();
+                var result=relay.chat.execute(relay.chat.register(scope,PlanningRelay.KEY.toCharArray()),
+                        new ChatRequest(scope,"m","q",true));
+                assertEquals(switch (scenario) {
+                    case "empty" -> "NO_VISIBLE_TEXT";
+                    case "zero" -> "EMPTY_BODY";
+                    case "interrupted" -> "INCOMPLETE_STREAM";
+                    default -> "OK";
+                },result.reason().name());
+                assertEquals(before+1,relay.a.posts.get());
+                assertEquals(scenario.equals("success") || scenario.equals("interrupted"),
+                        result.measurement().firstTextNs()!=null);
+            }
+        } finally {
+            relay.chatScenario("success");
+        }
+    }
+
     @Test void guard() {
         int calls=relay.dnsCalls.get();
         for (String target:List.of("https://other.example","https://a.relay.example:1/tenant/v1",relay.a.root)) {

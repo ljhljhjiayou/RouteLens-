@@ -22,8 +22,6 @@ final class EvaluationEndpoint {
         }
     }
 
-    // Only the isolated test launcher supplies this bean. No client-provided target in demo mode.
-    interface Fixture { String target(String scenario); }
     static final String PROMPT="请用三句简短的中文介绍春天，每句单独一行。";
     static final int VERSION=1;
     private static final String COOKIE="rl_browser";
@@ -33,12 +31,10 @@ final class EvaluationEndpoint {
     private final BrowserSessions sessions=new BrowserSessions(System::nanoTime);
     private final EvaluationTasks tasks;
     private final ProgressEndpoint progress;
-    private final Optional<Fixture> fixture;
 
-    EvaluationEndpoint(EvaluationTasks tasks,ProgressEndpoint progress,Optional<Fixture> fixture) {
+    EvaluationEndpoint(EvaluationTasks tasks,ProgressEndpoint progress) {
         this.tasks=tasks;
         this.progress=progress;
-        this.fixture=fixture;
     }
 
     private DirectoryGate directory;
@@ -60,7 +56,6 @@ final class EvaluationEndpoint {
     }
 
     private JsonNode planningBody(HttpServletRequest req) throws IOException {
-        if (fixture.isPresent()) throw new Rejected(404);
         byte[] bytes=req.getInputStream().readNBytes(65537);
         try {
             if (bytes.length>65536) throw new Rejected(413);
@@ -137,7 +132,7 @@ final class EvaluationEndpoint {
     @GetMapping("/session")
     Map<String,Object> session(HttpServletRequest req,HttpServletResponse res) {
         var who=identity(req,res,true);
-        return Map.of("mode",fixture.isPresent() ? "demo" : "live","csrf",who.csrf,
+        return Map.of("mode","live","csrf",who.csrf,
                 "prompt",PROMPT,"version",VERSION);
     }
 
@@ -166,20 +161,14 @@ final class EvaluationEndpoint {
             if (bytes.length>65536) throw new Rejected(400);
             var body=JSON.readTree(bytes);
             if (!body.isObject() || !body.path("confirmed").isBoolean() || !body.get("confirmed").booleanValue()
-                    || body.size()!=(fixture.isPresent()?3:5)) throw new Rejected(400);
+                    || body.size()!=5) throw new Rejected(400);
             if (!body.path("version").equals(JSON.getNodeFactory().numberNode(VERSION))) throw new Rejected(409);
-            String root,model;
-            if (fixture.isPresent()) {
-                root=fixture.get().target(field(body,"scenario"));
-                model="demo-v1";
-                secret=UUID.randomUUID().toString().toCharArray();
-            } else {
-                root=field(body,"root");
-                model=field(body,"model");
-                secret=field(body,"secret").toCharArray();
-                if (secret.length>8192) throw new Rejected(400);
-                for (char c:secret) if (c<33 || c>126) throw new Rejected(400);
-            }
+            String root=field(body,"root");
+            String model=field(body,"model");
+            secret=field(body,"secret").toCharArray();
+            if (secret.length>8192) throw new Rejected(400);
+            for (char c:secret) if (c<33 || c>126) throw new Rejected(400);
+
             var plan=new TaskPlan(who.owner,key,root,model,PROMPT,VERSION,1,true);
             UUID id=tasks.submit(plan,secret);
             return read(who,id);

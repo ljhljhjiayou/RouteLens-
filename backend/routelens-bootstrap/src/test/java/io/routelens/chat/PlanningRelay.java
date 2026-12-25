@@ -25,6 +25,14 @@ public final class PlanningRelay implements AutoCloseable {
     public final ChatAccess chat;
     public final ModelDirectory directory;
 
+    private volatile String chatScenario="success";
+
+    public void chatScenario(String value) {
+        if (!List.of("success","empty","zero","interrupted").contains(value))
+            throw new IllegalArgumentException("Invalid RL_TEST_CHAT");
+        chatScenario=value;
+    }
+
     public final class Station {
         private final HttpsServer server;
         final String side;
@@ -91,10 +99,20 @@ public final class PlanningRelay implements AutoCloseable {
                 String payload=body;
                 if (!get) {
                     if (path.endsWith("/chat/completions")) {
+                        if (chatScenario.equals("zero")) {
+                            exchange.sendResponseHeaders(200,-1);
+                            return;
+                        }
                         exchange.sendResponseHeaders(200,0);
                         var stream=exchange.getResponseBody();
+                        if (chatScenario.equals("empty")) {
+                            stream.write(("data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\" \"}}]}\n\n"
+                                    +ChatAccessTest.END).getBytes(UTF_8));
+                            return;
+                        }
                         stream.write(ChatAccessTest.FIRST_TEXT.getBytes(UTF_8)); stream.flush();
                         Thread.sleep(textDelay);
+                        if (chatScenario.equals("interrupted")) return;
                         stream.write((ChatAccessTest.LAST_TEXT+ChatAccessTest.USAGE+ChatAccessTest.END).getBytes(UTF_8));
                         return;
                     }

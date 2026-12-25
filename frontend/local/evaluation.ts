@@ -5,9 +5,9 @@ const read = new RegExp('^/api/(?:evaluation/(?:session|submission|tasks/'+uuid+
 const write = new RegExp('^/api/evaluation/tasks(?:/'+uuid+'/subscription)?$')
 const loopback = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 
-export function evaluationProxy(live: number, demo: number) {
-  if (live === demo || ![live,demo].every(p => Number.isInteger(p) && p >= 1024 && p <= 65535))
-    throw new Error('测评端口必须有效且互不相同')
+export function evaluationProxy(target: number) {
+  if (!Number.isInteger(target) || target < 1024 || target > 65535)
+    throw new Error('测评端口无效')
 
   return (req: IncomingMessage, res: ServerResponse, next: () => void) => {
     const url = req.url ?? ''
@@ -18,10 +18,10 @@ export function evaluationProxy(live: number, demo: number) {
       res.writeHead(status, { 'Content-Type':'application/json' })
       res.end('{"error":"evaluation unavailable"}')
     }
-    const match = /^\/__rl\/(demo|live)(\/api\/.*)$/.exec(url)
-    const path = match?.[2]
+    const match = /^\/__rl\/live(\/api\/.*)$/.exec(url)
+    const path = match?.[1]
     const post = req.method === 'POST'
-    const plan = match?.[1] === 'live' && (path === '/api/evaluation/models' || path === '/api/evaluation/plans/preview')
+    const plan = (path === '/api/evaluation/models' || path === '/api/evaluation/plans/preview')
     if (!path || !(post ? plan || write.test(path) : req.method === 'GET' && read.test(path))) return fail(404)
 
     // Validate the browser-facing origin before translating it to the fixed local service.
@@ -33,8 +33,6 @@ export function evaluationProxy(live: number, demo: number) {
       || ((post || h.origin !== undefined) && h.origin !== 'http://' + h.host)
       || Object.keys(h).some(k => k === 'forwarded' || k.startsWith('x-forwarded-'))) return fail(403)
 
-    const mode = match[1]
-    const target = mode === 'live' ? live : demo
     if (target === port) return fail(502)
     const headers: Record<string,string> = {}
     const stream = path.endsWith('/events')
@@ -58,7 +56,7 @@ export function evaluationProxy(live: number, demo: number) {
       }
       const cookie = reply.headers['set-cookie']?.[0]
       if (path === '/api/evaluation/session' && cookie?.startsWith('rl_browser=') && /;\s*Path=\/api\/evaluation(;|$)/i.test(cookie))
-        res.setHeader('Set-Cookie', cookie.replace(/Path=\/api\/evaluation/i,'Path=/__rl/'+mode+'/api/evaluation'))
+        res.setHeader('Set-Cookie', cookie.replace(/Path=\/api\/evaluation/i,'Path=/__rl/live/api/evaluation'))
       res.writeHead(code)
       reply.on('error', () => res.destroy())
       reply.pipe(res)

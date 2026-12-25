@@ -13,30 +13,30 @@ const row={ taskId, cursor:2, events:[], state:'SUCCEEDED', report:{
   created:'2026-01-01', reason:'OK', used:1, occupied:0,
   measurement:{ firstByteNs:100000000, characterReason:'SINGLE_BATCH', tokenReason:'NO_USAGE' },
 }}
-it('选择后才建立会话，切换时销毁密钥，服务模式不符时禁止提交', async () => {
-  const fetcher = vi.fn()
-    .mockResolvedValueOnce(Response.json(session))
-    .mockResolvedValueOnce(Response.json(session))
-    .mockResolvedValueOnce(Response.json(session))
+it('开发入口直达，旧演示不建立会话，旧真实书签只恢复本人任务', async () => {
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(session))
+    .mockResolvedValueOnce(Response.json(session)).mockResolvedValueOnce(Response.json(row))
   vi.stubGlobal('fetch', fetcher)
   const router = createAppRouter(createMemoryHistory(), true)
+  sessionStorage.setItem('rl.current.demo','invalid')
   await router.push('/evaluate')
   const view = mount(App, {global:{plugins:[router]}})
   await flushPromises()
-  expect(fetcher).not.toHaveBeenCalled()
-  const password = 'input[type=password]'
-  await router.push('/evaluate/live')
-  await flushPromises()
   expect(fetcher.mock.calls[0]?.[0]).toBe('/__rl/live/api/evaluation/session')
-  await view.get(password).setValue('fake')
+  expect(view.text()).not.toMatch(/免费演示|示例报告/)
+  await view.get('input[type=password]').setValue('fake')
   await router.push('/evaluate/demo')
   await flushPromises()
-  expect(fetcher.mock.calls[1]?.[0]).toBe('/__rl/demo/api/evaluation/session')
+  expect(fetcher).toHaveBeenCalledTimes(1)
   expect(view.find('form').exists()).toBe(false)
-  expect(view.text()).toContain('不可用')
-  await router.push('/evaluate/live')
+  expect(view.text()).not.toContain('fake')
+  sessionStorage.setItem('rl.current.live',JSON.stringify({key:taskId,taskId,cursor:0}))
+  await router.push('/evaluate/live?old=1#test')
   await flushPromises()
-  expect((view.get(password).element as HTMLInputElement).value).toBe('')
+  expect(router.currentRoute.value.fullPath).toBe('/evaluate')
+  expect(fetcher.mock.calls.map(c=>c[0])).toEqual(['/__rl/live/api/evaluation/session',
+    '/__rl/live/api/evaluation/session','/__rl/live/api/evaluation/tasks/'+taskId])
+  expect(view.text()).toContain('测评成功')
 })
 
 async function page() {
@@ -87,16 +87,27 @@ it('修改计划取消确认，丢失回执只读查单，刷新不重发',async
   expect(request.mock.calls.filter(c=>c[1].method==='POST')).toHaveLength(1)
 })
 
-it('演示拒绝混用真实密钥，无法确认时不重提',async()=>{
-  const request=vi.fn().mockResolvedValueOnce(Response.json({...session,mode:'demo'}))
+it('旧演示服务禁止操作',async()=>{
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValueOnce(Response.json({...session,mode:'demo'})))
+  const {view}=await page()
+  expect(view.find('form,button').exists()).toBe(false)
+  expect(view.text()).toContain('不可用')
+})
+
+it('回执丢失且查询未确认时不重提',async()=>{
+  const request=vi.fn().mockResolvedValueOnce(Response.json(session))
     .mockRejectedValueOnce(new Error()).mockResolvedValueOnce(new Response(null,{status:404}))
   vi.stubGlobal('fetch',request)
   const {view}=await page()
-  expect(view.find('input[type=password]').exists()).toBe(false)
-  await view.get('input').setValue(true)
+  const [address,model,secret,checkbox]=view.findAll('input')
+  await address!.setValue('https://relay.example/v1')
+  await model!.setValue('m')
+  await secret!.setValue('synthetic')
+  await checkbox!.setValue(true)
   await view.get('form').trigger('submit')
   await flushPromises()
-  expect(JSON.parse(request.mock.calls[1]![1].body)).toEqual({version:1,confirmed:true,scenario:'success'})
+  expect(JSON.parse(request.mock.calls[1]![1].body)).toEqual({version:1,confirmed:true,
+    root:'https://relay.example/v1',model:'m',secret:'synthetic'})
   expect(view.text()).toContain('受理未确认')
   expect(request).toHaveBeenCalledTimes(3)
 })

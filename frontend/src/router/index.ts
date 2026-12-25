@@ -2,7 +2,7 @@ import { createRouter, type RouterHistory } from 'vue-router'
 import UserLayout from '../layouts/UserLayout.vue'
 import AdminLayout from '../layouts/AdminLayout.vue'
 
-export function createAppRouter(history: RouterHistory, separated = false) {
+export function createAppRouter(history: RouterHistory, proxied = false) {
   const router = createRouter({
     history,
     routes: [
@@ -14,11 +14,16 @@ export function createAppRouter(history: RouterHistory, separated = false) {
           component: () => import('../views/HomeView.vue'),
           meta: { title: '线路测评' },
         }, {
-          path: separated ? 'evaluate/:mode(demo|live)?' : 'evaluate',
-          component: separated ? () => import('../views/EvaluationEntry.vue') : () => import('../views/EvaluationView.vue'),
+          path: 'evaluate',
+          component: () => import('../views/EvaluationView.vue'),
+          props: { base: proxied ? '/__rl/live' : '' },
           meta: { title: '单次测评' },
         }],
       },
+      ...(proxied ? [{
+        path: '/evaluate/live',
+        redirect: { path: '/evaluate', query: {}, hash: '', replace: true },
+      }] : []),
       {
         path: '/admin',
         component: AdminLayout,

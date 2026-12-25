@@ -11,9 +11,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
     plugins: [vue(), {
       name: 'routelens-local-evaluation',
       configureServer(server) {
-        server.middlewares.use(evaluationProxy(
-          Number(process.env.RL_LIVE_PORT ?? 8080), Number(process.env.RL_DEMO_PORT ?? 18084),
-        ))
+        server.middlewares.use(evaluationProxy(Number(process.env.RL_LIVE_PORT ?? 8080)))
       },
     }, local && {
       name: 'routelens-local-health',

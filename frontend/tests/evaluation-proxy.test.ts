@@ -12,25 +12,38 @@ async function start(server: Server) {
   return addr.port
 }
 
-it('仅允许本机同源和固定测评路径，隔离模式、Cookie 及来源', async () => {
-  const demo = createServer((req,res) => {
+it('仅允许本机同源和固定测评路径，拒绝旧演示路径、Cookie 及来源', async () => {
+  let calls=0
+  const live = createServer((req,res) => {
+    calls++
+    if (req.url?.endsWith('/models') || req.url?.endsWith('/preview'))
+      return res.end([req.headers['idempotency-key'],req.headers.authorization,req.headers.cookie].join('|'))
+    if (req.url?.endsWith('/events'))
+      return res.end([req.headers.authorization,req.headers['last-event-id'],req.headers.cookie].join('|'))
+    if (req.url?.endsWith('/submission')) return res.writeHead(302,{Location:'/'}).end()
     res.setHeader('Set-Cookie','rl_browser=test; Path=/api/evaluation; HttpOnly; SameSite=Strict')
     res.end([req.url,req.headers.origin,req.headers.cookie,req.headers['x-csrf']].join('|'))
   })
-  const live = createServer((req,res) => res.end(req.method==='POST'
-    ? [req.headers['idempotency-key'],req.headers.authorization,req.headers.cookie].join('|') : 'live'))
   const front = createServer()
   try {
-    const port = await start(demo)
-    const other = await start(live)
-    expect(() => evaluationProxy(port,port)).toThrow()
-    const proxy = evaluationProxy(other,port)
+    const port = await start(live)
+    expect(() => evaluationProxy(0)).toThrow()
+    const proxy = evaluationProxy(port)
     front.on('request',(req,res) => proxy(req,res,()=>res.end()))
     const origin = 'http://127.0.0.1:' + await start(front)
-    const base = origin + '/__rl/demo/api/evaluation/'
+    const base = origin + '/__rl/live/api/evaluation/'
+    const old = origin + '/__rl/demo/api/evaluation/'
+    for (const path of ['session','tasks','models','plans/preview']) {
+      expect((await fetch(old+path,{method:path==='session'?'GET':'POST',headers:{origin}})).status).toBe(404)
+    }
+    expect(calls).toBe(0)
     const session = await fetch(base+'session')
-    expect(session.headers.get('set-cookie')).toBe('rl_browser=test; Path=/__rl/demo/api/evaluation; HttpOnly; SameSite=Strict')
-    expect(await (await fetch(origin+'/__rl/live/api/evaluation/session')).text()).toBe('live')
+    expect(session.headers.get('set-cookie')).toBe('rl_browser=test; Path=/__rl/live/api/evaluation; HttpOnly; SameSite=Strict')
+    expect((await fetch(base+'submission')).status).toBe(502)
+    const stream=origin+'/__rl/live/api/tasks/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/events'
+    const headers={authorization:'Bearer synthetic','last-event-id':'2',cookie:'rl_browser=x'}
+    expect(await (await fetch(stream,{headers})).text()).toBe('Bearer synthetic|2|')
+    expect((await fetch(stream.replace('/live/','/demo/'),{headers})).status).toBe(404)
     expect((await fetch(base+'session?key=bad')).status).toBe(404)
     expect((await fetch(base+'tasks',{method:'POST'})).status).toBe(403)
     for (const headers of [new Headers({origin:'https://example.org'}), new Headers({origin,forwarded:'bad'})]) {
@@ -40,9 +53,9 @@ it('仅允许本机同源和固定测评路径，隔离模式、Cookie 及来源
     expect(await saved.text()).toBe('/api/evaluation/tasks|http://127.0.0.1:'+port+'|rl_browser=y|test')
     for (const path of ['models','plans/preview']) {
       const options = {method:'POST',headers:{origin,'idempotency-key':'test',authorization:'blocked',cookie:'rl_browser=x; other=y'}}
-      const url = base.replace('/demo/','/live/') + path
+      const url = base + path
       expect(await (await fetch(url,options)).text()).toBe('test||rl_browser=x')
-      expect((await fetch(base+path,options)).status).toBe(404)
+      expect((await fetch(old+path,options)).status).toBe(404)
       expect((await fetch(url+'?bad',options)).status).toBe(404)
       expect((await fetch(url,{...options,headers:{origin,forwarded:'bad'}})).status).toBe(403)
     }
@@ -51,10 +64,10 @@ it('仅允许本机同源和固定测评路径，隔离模式、Cookie 及来源
     const rejected=await fetch(origin+'/__rl/live/api/evaluation/tasks',{method:'POST',headers:{origin}})
     expect(rejected.status).toBe(429)
     expect(await rejected.json()).toEqual({code:'TASK_CAPACITY'})
-    demo.close()
-    demo.closeAllConnections()
+    live.close()
+    live.closeAllConnections()
     expect((await fetch(base+'session')).status).toBe(502)
   } finally {
-    for (const server of [front,live,demo]) if (server.listening) server.close()
+    for (const server of [front,live]) if (server.listening) server.close()
   }
 })
